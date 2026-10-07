@@ -22,6 +22,9 @@ services:
       DB_PASS: ${MYSQL_PASS}
       DB_HOST: ${MYSQL_HOST}
       DB_PORT: ${MYSQL_PORT}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
     volumes:
       - "shm-data:/app/data"
     depends_on:
@@ -44,6 +47,9 @@ services:
       DB_PASS: ${MYSQL_PASS}
       DB_HOST: ${MYSQL_HOST}
       DB_PORT: ${MYSQL_PORT}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
     volumes:
       - "shm-data:/app/data"
     depends_on:
