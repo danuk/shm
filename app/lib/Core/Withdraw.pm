@@ -276,6 +276,14 @@ sub api_set {
     return scalar $self->get;
 }
 
+sub edit {
+    my $self = shift;
+    my %args = (
+        get_smart_args( @_ ),
+    );
+    return $self->api_set( %args );
+}
+
 sub sum {
     my $self = shift;
     my %args = (
