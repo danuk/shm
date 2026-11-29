@@ -8,6 +8,8 @@ use Core::Utils qw(
     decode_json
     encode_base64
     parse_args
+    encode_base64url
+    decode_base64url
 );
 
 use constant {
@@ -38,27 +40,46 @@ sub check_network {
     return $response && $response->is_success ? 1 : 0;
 }
 
+sub get_auth_header {
+    my $self = shift;
+    my $auth_header;
+
+    if ( my $token = $self->get_auth_token ) {
+        $auth_header = sprintf("Bearer %s", $token );
+    } elsif ( my $auth = $self->get_auth_basic ) {
+        $auth_header = sprintf("Basic %s", $auth );
+    }
+
+    return $auth_header;
+}
+
 sub cloud_request {
     my $self = shift;
     my %args = (
         @_,
     );
 
-    my $auth =  $self->get_auth_basic();
-    unless ( $auth ) {
+    $args{headers} = $self->cloud_headers;
+
+    if ( my $auth_header = $self->get_auth_header ) {
+        $args{headers}->{Authorization} = $auth_header;
+    } else {
         report->status( 400 );
         return undef;
     }
 
-    $args{headers} = $self->cloud_headers;
-    $args{headers}->{Authorization} = sprintf("Basic %s", $auth );
     $args{url} = CLOUD_URL . $args{url};
 
     my $response = $self->http( %args );
+    my $status_code = $response->code;
 
     unless ( $response->is_success ) {
-        report->status( 400 ); # do not use 401 code because it reserves by Web
         my $err = $response->json_content ? $response->json_content->{error} : $response->decoded_content;
+        if ( $status_code == 401 ) { # && $err eq 'Account restricted' ) {
+            $err = 'IP prohibited'; # Message for Web
+        }
+
+        report->status( 400 ); # do not use 401 code because it reserves by Web
         report->add_error( $err || 'ERROR' );
     }
 
@@ -72,17 +93,13 @@ sub config {
 
 sub get_auth_basic {
     my $self = shift;
-    my %args = (
-        login => undef,
-        password => undef,
-        @_,
-    );
-
-    if ( $args{login} && $args{password} ) {
-        return encode_base64( sprintf("%s:%s", $args{login}, $args{password}) );
-    }
-
     return $self->config->get_data->{cloud}->{auth};
+}
+
+sub get_auth_token {
+    my $self = shift;
+    my $token = $self->config->get_data->{cloud}->{token};
+    return $token ? decode_base64url( $token ) : '';
 }
 
 sub save_auth_basic {
@@ -96,18 +113,38 @@ sub save_auth_basic {
     if ( $args{login} && $args{password} ) {
         $self->config->set_value({
             cloud => {
-              auth => $self->get_auth_basic( login => $args{login}, password => $args{password} ),
+              auth => encode_base64 sprintf("%s:%s", $args{login}, $args{password} ),
             }
         });
         $self->srv('Cloud::Jobs')->startup();
     }
 }
 
+sub save_auth_token {
+    my $self = shift;
+    my %args = (
+        token => undef,
+        @_,
+    );
+
+    return undef unless $args{token};
+
+    $self->config->set_value({
+        cloud => {
+            auth => undef, # remove legacy basic auth if exists
+            token => encode_base64url( $args{token} ),
+        }
+    });
+    $self->srv('Cloud::Jobs')->startup();
+
+    return 1;
+}
+
 sub get_user {
     my $self = shift;
 
     my $response = $self->cloud_request(
-        url => '/user',
+        url => '/cloud/info',
         method => 'get',
     ) || return undef;
 
@@ -117,10 +154,55 @@ sub get_user {
         return undef;
     }
 
-    return $response->json_content->{data}->[0];
+    return $response->json_content || $response->decoded_content;
 }
 
-sub login_user {
+sub reg {
+    my $self = shift;
+    my %args = (
+        login => undef,
+        login_type => 'email',
+        password => undef,
+        captcha_token => undef,
+        captcha_answer => undef,
+        @_,
+    );
+
+    my $response = $self->http(
+        url => CLOUD_URL . '/cloud/user/reg',
+        method => 'put',
+        content => {
+            login    => $args{login},
+            login_type => $args{login_type},
+            password => $args{password},
+            captcha_token => $args{captcha_token},
+            captcha_answer => $args{captcha_answer},
+        },
+    );
+
+    unless ( $response->is_success ) {
+        report->status( 400 );
+        report->add_error( $response->json_content->{error} || 'ERROR' );
+        return undef;
+    }
+
+    my $answer = $response->json_content || {};
+
+    if ( $answer->{token} ) {
+        $self->save_auth_token(
+            token => $answer->{token},
+        );
+    } else {
+        $self->save_auth_basic(
+            login    => $args{login},
+            password => $args{password},
+        );
+    }
+
+    return { successful => 1 };
+}
+
+sub auth {
     my $self = shift;
     my %args = (
         login => undef,
@@ -129,11 +211,8 @@ sub login_user {
     );
 
     my $response = $self->http(
-        url => CLOUD_URL . '/auth',
+        url => CLOUD_URL . '/cloud/user/auth',
         method => 'get',
-        headers => {
-            ps => join(',', $self->ps_list),
-        },
         content => {
             login    => $args{login},
             password => $args{password},
@@ -149,45 +228,35 @@ sub login_user {
         return undef;
     }
 
-    $self->save_auth_basic(
-        login    => $args{login},
-        password => $args{password},
-    );
+    my $response = $response->json_content || {};
 
-    return $self->get_user();
-}
-
-sub reg_user {
-    my $self = shift;
-    my %args = (
-        login => undef,
-        password => undef,
-        captcha_token => undef,
-        captcha_answer => undef,
-        @_,
-    );
-
-    my $response = $self->http(
-        url => CLOUD_URL . '/user',
-        method => 'put',
-        content => {
+    if ( $response->{token} ) {
+        $self->save_auth_token(
+            token => $response->{token},
+        );
+    } else {
+        $self->save_auth_basic(
             login    => $args{login},
             password => $args{password},
-            captcha_token => $args{captcha_token},
-            captcha_answer => $args{captcha_answer},
-        },
-    );
-
-    unless ( $response->is_success ) {
-        return undef;
+        );
     }
 
-    $self->save_auth_basic(
-        login    => $args{login},
-        password => $args{password},
-    );
+    return { successful => 1 };
+}
 
-    return $response->json_content->{data};
+sub logout {
+    my $self = shift;
+
+    get_service('Cloud::Subscription')->clear_subscription_cache();
+
+    $self->config->set_value({
+        cloud => {
+            auth => undef,
+            token => undef,
+        }
+    });
+
+    return undef;
 }
 
 sub proxy {
@@ -204,10 +273,10 @@ sub proxy {
     $headers->{content_type} ||= 'application/json; charset=utf-8';
 
     my $method = uc( $args{method} || $ENV{REQUEST_METHOD} );
+    $headers = $self->cloud_headers;
 
-    if ( my $auth =  $self->get_auth_basic() ) {
-        $headers = $self->cloud_headers;
-        $headers->{Authorization} = sprintf("Basic %s", $auth );
+    if ( my $auth = $self->get_auth_header ) {
+        $headers->{Authorization} = $auth;
     }
 
     my $response = $self->http(
@@ -234,18 +303,37 @@ sub proxy {
     return $response->json_content || $response->decoded_content;
 }
 
-sub logout_user {
+sub reset_user_ip {
     my $self = shift;
+    my %args = (
+        login => undef,
+        password => undef,
+        @_,
+    );
 
-    get_service('Cloud::Subscription')->clear_subscription_cache();
+    my $response = $self->cloud_request(
+        url => '/cloud/user/reset',
+        method => 'post',
+        content => {
+            login    => $args{login},
+            password => $args{password},
+        },
+    ) || return undef;
 
-    $self->config->set_value({
-        cloud => {
-            auth => undef,
-        }
-    });
+    unless ( $response->is_success ) {
+        report->status( 400 );
+        report->add_error( $response->decoded_content || 'ERROR' );
+        return undef;
+    }
 
-    return undef;
+    my $answer = $response->json_content || {};
+    if ( $answer->{token} ) {
+        $self->save_auth_token(
+            token => $answer->{token},
+        );
+    }
+
+    return { successful => 1 };
 }
 
 sub paysystems {
