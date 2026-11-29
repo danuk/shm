@@ -15,6 +15,6 @@ my $ret = $user->reg(
     password => '12345678',
 );
 
-is( $ret->{login}, 'shm@mail.ru');
+is( $ret->login, 'shm@mail.ru');
 
 done_testing();
