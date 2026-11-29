@@ -150,6 +150,7 @@ state $routes //= {
         skip_check_auth => 1,
         params => {
             login    => { type => 'string', required => 1, min_length => 1, max_length => 64 },
+            login_type => { type => 'string', required => 0, enum => ['login','email'] },
             password => { type => 'string', required => 1, min_length => 1, max_length => 128 },
             otp_token => { type => 'string', required => 0, min_length => 1, max_length => 128 },
         },

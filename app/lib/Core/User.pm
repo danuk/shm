@@ -234,6 +234,7 @@ sub auth_api_safe {
     my $self = shift;
     my %args = (
         login => undef,
+        login_type => undef,
         password => undef,
         @_,
     );
@@ -306,14 +307,16 @@ sub auth {
     my $self = shift;
     my %args = (
         login    => undef,
+        login_type => undef,
         password => undef,
-        @_,
+        skip_check_ip => 0,
+        get_smart_args( @_ ),
     );
 
     $args{login} = lc( $args{login} );
     return undef unless $args{login} && $args{password};
 
-    my $login = $self->logins->id( $args{login} );
+    my $login = $self->logins->id( $args{login}, $args{login_type} );
     unless ( $login ) {
         return undef;
     }
@@ -323,7 +326,7 @@ sub auth {
         return undef;
     }
 
-    if ( $login->is_ip_restricted ) {
+    if ( !$args{skip_check_ip} && $login->is_ip_restricted ) {
         $self->report->add_error('Account restricted');
         return undef;
     }
@@ -689,7 +692,7 @@ sub reg {
             get_service('report')->add_error("Can't create login");
             return undef;
         }
-        $user->{login} = $args{login};
+        $user->{login} = $user->logins->id( $args{login}, $args{login_type} );
     }
 
     $user->make_event( 'registered' );
