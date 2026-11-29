@@ -12,6 +12,10 @@ $report->add_error('my big error');
 is_deeply scalar $report->errors, ['my big error'], 'Check for one recors';
 is_deeply scalar $report->errors, [], 'Check for empty records';
 
+$report->add_error('old error');
+$report->set_error('replacement error');
+is_deeply scalar $report->errors, ['replacement error'], 'set_error replaces existing errors';
+
 $report->add_error('first error');
 $report->add_error('second error');
 $report->add_error('last error');

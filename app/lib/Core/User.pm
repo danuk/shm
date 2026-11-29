@@ -342,7 +342,7 @@ sub auth {
     return undef unless $password;
 
     unless ( $self->verify_password( $args{password}, $password, $login->get_login ) ) {
-        report->warning('Incorrect login or password: ' . $login->get_login );
+        $self->report->add_error('Incorrect login or password: ' . $login->get_login );
         return undef;
     }
 

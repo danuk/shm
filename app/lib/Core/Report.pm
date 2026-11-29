@@ -24,6 +24,15 @@ sub add_error {
     return $msg;
 }
 
+sub set_error {
+    my $self = shift;
+
+    delete $self->{errors};
+    return unless @_;
+
+    return $self->add_error( @_ );
+}
+
 sub status {
     my $self = shift;
     my $status = shift;
