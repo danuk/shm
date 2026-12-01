@@ -49,7 +49,7 @@ subtest 'api_set: Error when user_service not exists' => sub {
     like( $errors[-1], qr/User service not exists/i, 'Error message about non-existing user service' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 2: Error when service not exists
@@ -70,7 +70,7 @@ subtest 'api_set: Error when service not exists' => sub {
     like( $errors[-1], qr/Service not exists/i, 'Error message about non-existing service' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 3: Error when editing past withdraw (not current)
@@ -104,7 +104,7 @@ subtest 'api_set: Error when editing past withdraw' => sub {
 
     # Cleanup
     $new_wd->delete_unpaid();
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 4: Change total for paid withdraw - balance should be adjusted
@@ -141,7 +141,7 @@ subtest 'api_set: Change total for paid withdraw adjusts balance' => sub {
     ok( $old_total != $new_total, 'Total was changed' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 5: Change total for unpaid withdraw - balance should NOT be adjusted
@@ -181,7 +181,7 @@ subtest 'api_set: Change total for unpaid withdraw does not adjust balance' => s
     ok( $old_total != $new_total, 'Total was changed in withdraw' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 6: Change bonus for paid withdraw - bonus should be adjusted
@@ -224,7 +224,7 @@ subtest 'api_set: Change bonus for paid withdraw adjusts user bonus' => sub {
     ok( $old_total != $new_total, 'Total was changed in withdraw' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 7: Change bonus for unpaid withdraw - user bonus should NOT be adjusted
@@ -268,7 +268,7 @@ subtest 'api_set: Change bonus for unpaid withdraw does not adjust user bonus' =
     ok( $old_total != $new_total, 'Total was changed in withdraw' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 8: Change both total and bonus for paid withdraw
@@ -316,7 +316,7 @@ subtest 'api_set: Change both total and bonus for paid withdraw' => sub {
     is( $user->get_bonus, $expected_user_bonus, 'User bonus adjusted correctly' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 9: Change months for paid withdraw - total and balance should be adjusted
@@ -357,7 +357,7 @@ subtest 'api_set: Change months for paid withdraw adjusts total and balance' => 
     is( $user->get_bonus,   $expected_user_bonus, 'User bonus adjusted correctly when months changed for paid withdraw' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 10: Change months for unpaid withdraw - total changes but balance should NOT be adjusted
@@ -396,7 +396,7 @@ subtest 'api_set: Change months for unpaid withdraw adjusts total but not balanc
     is( $user->get_bonus,   $initial_bonus,   'User bonus NOT adjusted for unpaid withdraw' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 11: Update active service with current withdraw_id - expire should be updated
@@ -430,7 +430,7 @@ subtest 'api_set: Update active service updates expire date' => sub {
     isnt( $old_expire, $new_expire, 'Expire date changed' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 12: Update non-active service - end_date should not be set
@@ -465,7 +465,7 @@ subtest 'api_set: Update non-active service does not update end_date' => sub {
     ok( exists $new_wd{end_date}, 'end_date field exists' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 13: withdraw_date should never be changed
@@ -498,7 +498,7 @@ subtest 'api_set: withdraw_date is never changed' => sub {
     is( $updated_wd{withdraw_date}, $original_date, 'withdraw_date was not changed' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 14: Successful update with all correct parameters
@@ -536,7 +536,7 @@ subtest 'api_set: Successful complete update' => sub {
     is( $updated_wd{months}, 1, 'Months set correctly' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 15: Balance calculation correctness
@@ -588,7 +588,7 @@ subtest 'api_set: Balance calculation with bonuses' => sub {
     );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Test 16: touch is called on user_service
@@ -618,7 +618,7 @@ subtest 'api_set: user_service is touched after update' => sub {
     isnt( $wd->get_cost, $cost_before, 'Withdraw updated after api_set (touch was called)' );
 
     # Cleanup
-    $us->remove();
+    $us->delete_force();
 };
 
 # Cleanup test service
