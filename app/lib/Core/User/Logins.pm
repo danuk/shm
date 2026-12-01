@@ -162,7 +162,7 @@ sub add {
     # sha256-хеша, поэтому любой переданный клиентом login игнорируется
     my $plain_token;
     if ( $args{type} eq 'token' ) {
-        $plain_token = random_string( 64 );
+        $plain_token = sprintf("shm_uid_%d:%s", $self->user_id, random_string( 64 ));
         $args{login} = sha256_hex( $plain_token );
         delete $args{primary};
 

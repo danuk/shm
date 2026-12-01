@@ -168,12 +168,18 @@ sub ext_user_auth {
 sub ext_token_auth {
     my $token = shift;
 
-    db_connect();
-
     unless ( $token ) {
         print_json( { status => 401, error => 'Token is empty' } );
         exit 0;
     }
+
+    unless ( length( $token ) >= 64 && length( $token ) <= 128
+        && $token =~ /\A(?:[a-zA-Z0-9_]+:)?[a-zA-Z0-9]+\z/ ) {
+        print_json( { status => 401, error => 'Incorrect token' } );
+        exit 0;
+    }
+
+    db_connect();
 
     my $user = get_service('user');
     if ( $user->get_user_fail_attempt('ext_token_auth') >= 5 ) { # 5 attempts/3 min
