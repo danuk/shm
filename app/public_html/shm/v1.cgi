@@ -2058,6 +2058,7 @@ state $routes //= {
         params => {
             profile          => { type => 'string' },
             register_if_not_exists => { type => 'boolean' },
+            partner_id       => { type => 'integer', min => 2 },
             bind_to_profile  => { type => 'boolean' },
             bind_only_if_new => { type => 'boolean' },
             session_id       => { type => 'string', min => 1 },
@@ -2116,6 +2117,7 @@ state $routes //= {
             return_url             => { type => 'string' },
             scope                  => { type => 'string' },
             register_if_not_exists => { type => 'boolean' },
+            partner_id             => { type => 'integer', min => 2 },
             bind_to_profile        => { type => 'boolean' },
             bind_only_if_new       => { type => 'boolean' },
             session_id             => { type => 'string', min => 1 },
@@ -2160,6 +2162,7 @@ state $routes //= {
             return_url             => { type => 'string' },
             scope                  => { type => 'string' },
             register_if_not_exists => { type => 'boolean' },
+            partner_id             => { type => 'integer', min => 2 },
             bind_to_profile        => { type => 'boolean' },
             bind_only_if_new       => { type => 'boolean' },
             session_id             => { type => 'string', min => 1 },

@@ -831,6 +831,7 @@ sub telegram_oidc_init {
         bind_to_profile => 0,
         bind_only_if_new => 0,
         session_id => undef,
+        partner_id => undef,
         ttl => 600,
         @_,
     );
@@ -859,6 +860,7 @@ sub telegram_oidc_init {
         bind_to_profile => $args{bind_to_profile} ? 1 : 0,
         bind_only_if_new => $args{bind_only_if_new} ? 1 : 0,
         ( defined $args{session_id} ? ( session_id => $args{session_id} ) : () ),
+        ( $args{partner_id} ? ( partner_id => $args{partner_id} ) : () ),
     };
 
     cache->set_json( $self->telegram_oidc_state_cache_key($state), $ctx, $args{ttl} );
@@ -2015,6 +2017,7 @@ sub web_auth_callback {
             $args{bind_to_profile} = $ctx->{bind_to_profile} if !$args{bind_to_profile} && defined $ctx->{bind_to_profile};
             $args{bind_only_if_new} = $ctx->{bind_only_if_new} if !$args{bind_only_if_new} && defined $ctx->{bind_only_if_new};
             $args{session_id} //= $ctx->{session_id} if defined $ctx->{session_id};
+            $args{partner_id} //= $ctx->{partner_id} if defined $ctx->{partner_id};
 
             cache->delete( $self->telegram_oidc_state_cache_key( $args{state} ) );
         }
