@@ -218,6 +218,41 @@ subtest 'CORRECTNESS: reset never resolves/acts through a phone-type accounts ro
     $phone_user->delete;
 };
 
+subtest 'Code recovery changes only the email owner, updates all identities and terminates sessions' => sub {
+    my $alias = sprintf('code_reset_alias_%d', time());
+    ok( $user->logins->add( login => $alias, type => 'login' ), 'adds another password identity' );
+    my $alias_login = $user->logins->id( $alias, ['login'] );
+    $alias_login->set_password($new_password);
+    my $admin_password = $admin->reload->{password};
+    my $sessions = get_service('sessions');
+    my $session_id = $sessions->add( user_id => $user->id );
+    ok( $session_id, 'creates a session to invalidate' );
+    my $mail;
+    {
+        no warnings 'redefine';
+        local *Core::User::Passwd::send_mail_message = sub { shift; $mail = { @_ }; return 1 };
+        my $result = $admin->passwd_reset_code_request( email => $email );
+        is( $result->{msg}, 'Password reset code requested', 'can request without being the target user' );
+    }
+    my ($code) = ($mail->{message} // '') =~ /([0-9]{6})/;
+    like( $code, qr/^[0-9]{6}$/, 'queues a six-digit code for the owner' );
+    is( $mail->{to}, $email, 'sends only to resolved email' );
+    my $code_password = 'ResetByCode123!';
+    my $result = $admin->passwd_reset_code_verify(
+        email => $email, code => $code, password => $code_password, user_id => $admin->id,
+    );
+    is( $result->{msg}, 'Password reset successful', 'ignores client-supplied user id' );
+    ok( $user->verify_password($code_password, $user->reload->{password}, $email), 'updates owner password' );
+    for my $identity ($email, $alias) {
+        my $account = $user->logins->id( $identity, ['login', 'email'] );
+        ok( $user->verify_password($code_password, $account->get_password, $identity), 'updates account password' );
+        ok( !$user->verify_password($new_password, $account->get_password, $identity), 'rejects old account password' );
+    }
+    is( $admin->reload->{password}, $admin_password, 'does not change requesting user password' );
+    ok( !$sessions->id( $sessions->hash_id($session_id) ), 'removes existing session' );
+    ok( !defined $user->logins->id($email, ['email'])->settings->{reset_password_code}, 'consumes stored code' );
+};
+
 done_testing();
 
 exit 0;

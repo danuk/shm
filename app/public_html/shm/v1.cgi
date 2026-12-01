@@ -358,6 +358,32 @@ state $routes //= {
         swagger => { summary => 'Запрос на сброс пароля пользователя' },
     },
 },
+'/user/passwd/reset/code' => {
+    swagger => { tags => 'Пользователи' },
+    POST => {
+        controller => 'User',
+        method => 'passwd_reset_code_request',
+        skip_check_auth => 1,
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+        },
+        swagger => { summary => 'Запрос кода восстановления пароля на подтверждённый email' },
+    },
+},
+'/user/passwd/reset/code/verify' => {
+    swagger => { tags => 'Пользователи' },
+    POST => {
+        controller => 'User',
+        method => 'passwd_reset_code_verify',
+        skip_check_auth => 1,
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+            code => { type => 'string', required => 1, min_length => 6, max_length => 6 },
+            password => { type => 'string', required => 1, min_length => 8, max_length => 128 },
+        },
+        swagger => { summary => 'Установка нового пароля по одноразовому коду' },
+    },
+},
 '/user/passwd/reset/verify' => {
     swagger => { tags => 'Пользователи' },
     GET => {

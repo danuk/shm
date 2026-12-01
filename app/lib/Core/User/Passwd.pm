@@ -4,6 +4,7 @@ use v5.14;
 
 use Core::Base;
 use Digest::SHA qw(sha1_hex sha256_hex hmac_sha512);
+use Math::Random::Secure qw(rand);
 use Core::Const;
 use Core::Utils qw(
     random_bytes
@@ -75,11 +76,22 @@ sub passwd {
         # a new password without verification.
     }
 
-    $_->set_password( $args{password} ) for @logins;
+    for my $login (@logins) {
+        unless ( defined $login->set_password( $args{password} ) ) {
+            $report->add_error('Unable to save account password');
+            return undef;
+        }
+    }
 
-    get_service('sessions')->delete_user_sessions( user_id => $user->user_id );
+    unless ( defined get_service('sessions')->delete_user_sessions( user_id => $user->user_id ) ) {
+        $report->add_error('Unable to terminate user sessions');
+        return undef;
+    }
 
-    $user->set( password => $user->make_password( $args{password} ) );
+    unless ( defined $user->set( password => $user->make_password( $args{password} ) ) ) {
+        $report->add_error('Unable to save user password');
+        return undef;
+    }
     return scalar $user->get;
 }
 
@@ -243,6 +255,150 @@ sub passwd_reset_request {
 sub is_password_auth_disabled {
     my $self = shift;
     return $self->get_settings->{password_auth_disabled} || 0;
+}
+
+sub passwd_reset_code_request {
+    my $self = shift;
+    my %args = @_;
+    my $email = lc( $args{email} // '' );
+
+    unless ( is_email($email) ) {
+        report->status( 400 );
+        report->add_error('Valid email is required');
+        return undef;
+    }
+    return undef unless $self->_passwd_reset_code_rate_limit('passwd_reset_code_request', 3600);
+
+    my ($login, $user) = $self->_passwd_reset_code_account($email);
+    return undef unless report->is_success;
+    # Do not disclose whether an address has a recoverable account.
+    my $accepted = { msg => 'Password reset code requested' };
+    return $accepted unless $login;
+
+    my $previous = $login->settings->{reset_password_code} || {};
+    if ( ($previous->{sent_at} // 0) > time() - 60 ) {
+        report->status( 429 );
+        report->add_error('Please wait before requesting another code');
+        return undef;
+    }
+
+    my $project_name = cfg('company')->{name} || 'SHM';
+    my $code = sprintf('%06d', int(rand(1000000)));
+    my %vars = ( code => $code, email => $email, project_name => $project_name );
+    my $template = cfg('mail')->{reset_password_code} || {};
+    my $message = $template->{message}
+        || "Код восстановления пароля: {{ code }}\n\nКод действителен 10 минут. Если вы не запрашивали восстановление, проигнорируйте письмо.";
+    unless ( $message =~ /\{\{\s*code\s*\}\}/ ) {
+        report->add_error('Password reset code template must contain {{ code }}');
+        return undef;
+    }
+    my $saved = $login->set_settings({
+        reset_password_code => {
+            code_hash => sha256_hex($code),
+            expires => time() + 600,
+            sent_at => time(),
+            attempts => 0,
+        },
+    });
+    unless ( defined $saved ) {
+        report->add_error('Unable to save password reset code');
+        return undef;
+    }
+    my $sent = $user->send_mail_message(
+        to => $email,
+        subject => $self->render_mail_text(
+            text => $template->{subject} || "$project_name - Восстановление пароля",
+            vars => \%vars,
+        ),
+        message => $self->render_mail_text( text => $message, vars => \%vars ),
+    );
+    unless ( $sent ) {
+        $self->rollback;
+        report->add_error('Unable to send password reset code');
+        return undef;
+    }
+    return $accepted;
+}
+
+sub passwd_reset_code_verify {
+    my $self = shift;
+    my %args = @_;
+    my $email = lc( $args{email} // '' );
+
+    unless ( is_email($email) && defined $args{code} && $args{code} =~ /\A[0-9]{6}\z/
+        && defined $args{password} && length($args{password}) >= 8 && length($args{password}) <= 128 ) {
+        report->status( 400 );
+        report->add_error('Email, six-digit code and a password of 8 to 128 characters are required');
+        return undef;
+    }
+    return undef unless $self->_passwd_reset_code_rate_limit('passwd_reset_code_verify', 180);
+
+    my ($login, $user) = $self->_passwd_reset_code_account($email);
+    return undef unless report->is_success;
+    my $reset = $login ? $login->settings->{reset_password_code} || {} : {};
+    unless ( $reset->{code_hash} && $reset->{expires} && $reset->{expires} > time()
+        && ($reset->{attempts} // 0) < 5 ) {
+        report->status( 400 );
+        report->add_error('Invalid or expired password reset code');
+        return undef;
+    }
+
+    if ( sha256_hex($args{code}) ne $reset->{code_hash} ) {
+        my $saved = $login->set_settings({
+            reset_password_code => { attempts => ($reset->{attempts} // 0) + 1 },
+        });
+        unless ( defined $saved ) {
+            report->add_error('Unable to save password reset attempt');
+            return undef;
+        }
+        report->status( 400 );
+        report->add_error('Invalid or expired password reset code');
+        return undef;
+    }
+
+    my $saved = $login->set_settings({
+        reset_password_code => undef,
+        reset_password => undef,
+    });
+    unless ( defined $saved ) {
+        report->add_error('Unable to invalidate password reset code');
+        return undef;
+    }
+    my $result = $user->passwd( password => $args{password}, admin => 1 );
+    unless ( $result && report->is_success ) {
+        $user->rollback;
+        report->add_error('Password reset failed');
+        return undef;
+    }
+    return { msg => 'Password reset successful' };
+}
+
+sub _passwd_reset_code_account {
+    my $self = shift;
+    my $email = shift;
+
+    my $login = $self->logins->id( $email, ['email'] );
+    return unless $login;
+    unless ( $login->lock( timeout => 3 ) ) {
+        report->status( 409 );
+        report->add_error('Password reset is busy');
+        return;
+    }
+    return if $login->is_expired || !$login->settings->{email}->{verified};
+    my $user = $self->id( $login->get_user_id );
+    return unless $user && !$user->is_blocked && !$user->is_password_auth_disabled;
+    return ( $login, $user );
+}
+
+sub _passwd_reset_code_rate_limit {
+    my ( $self, $action, $interval ) = @_;
+    my $attempts = $self->set_user_fail_attempt( $action, $interval );
+    if ( defined $attempts && $attempts > 5 ) {
+        report->status( 429 );
+        report->add_error('Too many password reset attempts');
+        return undef;
+    }
+    return 1;
 }
 
 sub api_disable_password_auth {
