@@ -19,11 +19,30 @@ sub captured_add {
         return 1;
     };
 
-    my $logins = bless {}, 'Core::User::Logins';
+    my $logins = bless { user_id => $args{user_id} }, 'Core::User::Logins';
     my $ret = $logins->add( %args );
 
     return ( $ret, \%seen );
 }
+
+subtest 'id - normalizes email and scopes lookup to the user' => sub {
+    my %query;
+    no warnings 'redefine';
+    local *Core::User::Logins::items = sub {
+        my $self = shift;
+        %query = @_;
+        return [];
+    };
+
+    my $logins = bless {}, 'Core::User::Logins';
+    $logins->id( 'user@example.com', ['email'], user_id => 42 );
+
+    is_deeply( $query{where}, {
+        login => 'user@example.com',
+        type => { '-in' => ['email'] },
+        user_id => 42,
+    }, 'queries the normalized email for the specified user' );
+};
 
 subtest 'add - keeps external provider type for email-like login' => sub {
     my ( $ret, $seen ) = captured_add( login => 'User@Example.com', type => 'google_oauth2' );
