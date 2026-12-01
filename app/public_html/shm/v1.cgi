@@ -1926,11 +1926,11 @@ state $routes //= {
 },
 '/telegram/get_updates' => {
     POST => {
+        params => {
+            token => { type => 'string', required => 1, min_length => 1, max_length => 128, pattern => '^[0-9]+:[A-Za-z0-9_-]+\z' },
+        },
         controller => 'Transport::Telegram',
         method => 'get_updates',
-        required => [
-            'token',
-        ],
         args => {
             format => 'json',
         },
@@ -1941,12 +1941,13 @@ state $routes //= {
 },
 '/telegram/send_message' => {
     POST => {
+        params => {
+            token   => { type => 'string', required => 1, min_length => 1, max_length => 128, pattern => '^[0-9]+:[A-Za-z0-9_-]+\z' },
+            chat_id => { type => 'string', required => 1, min_length => 1, max_length => 64, pattern => '^(?:-?[0-9]+|@[A-Za-z0-9_]+)\z' },
+            text    => { type => 'string', min_length => 1, max_length => 4096 },
+        },
         controller => 'Transport::Telegram',
         method => 'send_test_message',
-        required => [
-            'token',
-            'chat_id',
-        ],
         args => {
             format => 'json',
         },
