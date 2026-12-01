@@ -251,10 +251,16 @@ sub api_data_by_auth {
     my $oauth2 = $self->data_by_name('oauth2') || {};
     my $telegram = $self->data_by_name('telegram') || {};
     my $passkey = $self->data_by_name('passkey') || {};
+    my %args = (
+        @_,
+    );
 
     my %providers;
     for my $provider ( keys %$oauth2 ) {
         my $provider_cfg = $oauth2->{$provider} || {};
+        my $only_admin = $provider_cfg->{only_admin};
+        $only_admin //= 1 if $provider eq 'keycloak';
+        next if $only_admin && !$args{admin};
         if ( $provider_cfg->{enabled} == JSON::true ) {
             $providers{$provider} = {
                 enabled => ( $provider_cfg->{client_id} && $provider_cfg->{client_secret} ) ? JSON::true : JSON::false,

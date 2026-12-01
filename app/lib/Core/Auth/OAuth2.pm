@@ -1,7 +1,7 @@
 package Core::Auth::OAuth2;
 
 use v5.14;
-use parent 'Core::Auth::Base', 'Core::Auth::OAuth2::Google', 'Core::Auth::OAuth2::Yandex', 'Core::Auth::OAuth2::GitHub';
+use parent 'Core::Auth::Base', 'Core::Auth::OAuth2::Google', 'Core::Auth::OAuth2::Yandex', 'Core::Auth::OAuth2::GitHub', 'Core::Auth::OAuth2::Keycloak';
 use Core::Base;
 use SHM qw( validate_session );
 use Core::System::ServiceManager qw( get_service logger );
@@ -524,11 +524,13 @@ sub oauth2_callback {
     my $user;
     if ( $login_obj ) {
         my $settings = $provider_login_obj ? ( $provider_login_obj->get_settings || {} ) : {};
-        unless ( $self->oauth2_account_is_linked( $settings ) ) {
+        unless ( $self->oauth2_account_is_linked( $settings ) || $pcfg->{auto_link} ) {
             return { error => "Account with this email exists but is not linked to $provider yet. Log in and link your $provider account from your profile first." };
         }
         $user = $self->user->id( $login_obj->get_user_id );
         $self->save_oauth2_account( $user, $provider, $claims );
+    } elsif ( $pcfg->{no_register} ) {
+        return { error => "No SHM account found for this email ($provider)" };
     } else {
         $user = $self->user->reg(
             login => $email,
