@@ -49,7 +49,7 @@ sub user_max_settings {
     my ( $login ) = $self->user->logins->items_by_types('max');
     return {} unless $login;
 
-    my $data = $self->login->settings->{max} || {};
+    my $data = $login->settings->{max} || {};
     my $profile = $data->{ $self->profile_name } || {};
 
     $data = { %{$data}, %{$profile} };
@@ -185,7 +185,10 @@ sub message_text {
         return $msg->{body}->{text} // '';
     }
     if ( my $cb = $self->get_callback ) {
-        return $cb->{callback_id} // '';
+        # payload — это «токен кнопки» (значение, заданное боту в кнопке type=callback),
+        # по нему роутятся команды. callback_id — идентификатор самого нажатия,
+        # он нужен только для POST /answers и командой не является.
+        return $cb->{payload} // $cb->{callback_id} // '';
     }
     return '';
 }
@@ -557,7 +560,6 @@ sub process_message {
     my ( $cmd, @cmd_args ) = $self->cmd;
     $cmd ||= '/start';
 
-    my $user = $self->auth();
     if ( !$user ) {
         logger->warning( 'MAX: USER_NOT_FOUND:', $self->max_user );
         logger->warning( 'MAX: CMD:', $cmd );
