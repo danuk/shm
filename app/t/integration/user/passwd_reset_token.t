@@ -218,11 +218,17 @@ subtest 'CORRECTNESS: reset never resolves/acts through a phone-type accounts ro
     $phone_user->delete;
 };
 
-subtest 'Code recovery changes only the email owner, updates all identities and terminates sessions' => sub {
+subtest 'Code and link recovery change only the selected email and terminate sessions' => sub {
     my $alias = sprintf('code_reset_alias_%d', time());
     ok( $user->logins->add( login => $alias, type => 'login' ), 'adds another password identity' );
     my $alias_login = $user->logins->id( $alias, ['login'] );
     $alias_login->set_password($new_password);
+    my $recovery_email = sprintf('code_reset_secondary_%d@domain.ru', time());
+    ok( $user->logins->add( login => $recovery_email, type => 'email' ), 'adds a secondary email' );
+    my $email_login = $user->logins->id( $recovery_email, ['email'] );
+    $email_login->set_settings({ email => { verified => 1 } });
+    $email_login->set_password($new_password);
+    my $user_password = $user->reload->{password};
     my $admin_password = $admin->reload->{password};
     my $sessions = get_service('sessions');
     my $session_id = $sessions->add( user_id => $user->id );
@@ -231,26 +237,35 @@ subtest 'Code recovery changes only the email owner, updates all identities and 
     {
         no warnings 'redefine';
         local *Core::User::Passwd::send_mail_message = sub { shift; $mail = { @_ }; return 1 };
-        my $result = $admin->passwd_reset_code_request( email => $email );
+        my $result = $admin->passwd_reset_code_request( email => $recovery_email );
         is( $result->{msg}, 'Password reset code requested', 'can request without being the target user' );
     }
     my ($code) = ($mail->{message} // '') =~ /([0-9]{6})/;
     like( $code, qr/^[0-9]{6}$/, 'queues a six-digit code for the owner' );
-    is( $mail->{to}, $email, 'sends only to resolved email' );
+    is( $mail->{to}, $recovery_email, 'sends only to resolved email' );
     my $code_password = 'ResetByCode123!';
     my $result = $admin->passwd_reset_code_verify(
-        email => $email, code => $code, password => $code_password, user_id => $admin->id,
+        email => $recovery_email, code => $code, password => $code_password, user_id => $admin->id,
     );
     is( $result->{msg}, 'Password reset successful', 'ignores client-supplied user id' );
-    ok( $user->verify_password($code_password, $user->reload->{password}, $email), 'updates owner password' );
-    for my $identity ($email, $alias) {
-        my $account = $user->logins->id( $identity, ['login', 'email'] );
-        ok( $user->verify_password($code_password, $account->get_password, $identity), 'updates account password' );
-        ok( !$user->verify_password($new_password, $account->get_password, $identity), 'rejects old account password' );
-    }
+    is( $user->reload->{password}, $user_password, 'does not update owner password for secondary email' );
+    $email_login = $user->logins->id( $recovery_email, ['email'] );
+    ok( $user->verify_password($code_password, $email_login->get_password, $recovery_email), 'updates selected email password' );
+    ok( !$user->verify_password($new_password, $email_login->get_password, $recovery_email), 'rejects old email password' );
+    ok( $user->verify_password($new_password, $user->logins->id($alias, ['login'])->get_password, $alias), 'leaves other account password unchanged' );
     is( $admin->reload->{password}, $admin_password, 'does not change requesting user password' );
     ok( !$sessions->id( $sessions->hash_id($session_id) ), 'removes existing session' );
-    ok( !defined $user->logins->id($email, ['email'])->settings->{reset_password_code}, 'consumes stored code' );
+    ok( !defined $email_login->settings->{reset_password_code}, 'consumes stored code' );
+
+    $email_login->set_settings({ reset_password => { token => 'secondary-token', expires => time() + 3600 } });
+    $result = $admin->passwd_reset_verify(
+        login => $recovery_email, token => 'secondary-token', password => 'ResetByLink123!',
+    );
+    is( $result->{msg}, 'Password reset successful', 'link reset succeeds for secondary email' );
+    is( $user->reload->{password}, $user_password, 'link reset leaves user password unchanged' );
+    $email_login = $user->logins->id( $recovery_email, ['email'] );
+    ok( $user->verify_password('ResetByLink123!', $email_login->get_password, $recovery_email), 'link reset updates selected email' );
+    ok( $user->verify_password($new_password, $user->logins->id($alias, ['login'])->get_password, $alias), 'link reset leaves other account unchanged' );
 };
 
 done_testing();

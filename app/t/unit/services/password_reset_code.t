@@ -15,6 +15,8 @@ use Core::User;
     sub settings { $_[0]->{settings} }
     sub lock { !$_[0]->{busy} }
     sub get_user_id { 42 }
+    sub get_login { 'person@example.com' }
+    sub reload { 1 }
     sub is_expired { $_[0]->{expired} }
     sub set_settings {
         my ($self, $values) = @_;
@@ -136,10 +138,24 @@ subtest 'successful reset consumes code and uses the existing password change fl
     $service->passwd_reset_code_request( email => 'person@example.com' );
     $login->settings->{reset_password} = { token => 'old-link' };
     is( confirm()->{msg}, 'Password reset successful', 'resets password' );
-    is_deeply( $user->{password_args}, { password => 'NewPassword1!', admin => 1 }, 'uses password helper without requiring forgotten old password' );
+    is_deeply( $user->{password_args}, { login => 'person@example.com', password => 'NewPassword1!', admin => 1 }, 'targets the verified email without requiring forgotten old password' );
     ok( !defined $login->settings->{reset_password_code}, 'consumes code' );
     ok( !defined $login->settings->{reset_password}, 'invalidates the same accounts reset link' );
     ok( !defined confirm(), 'rejects code reuse' );
+};
+
+subtest 'link recovery changes only the identity tied to the token' => sub {
+    setup();
+    $login->settings->{reset_password} = { token => 'test-token', expires => time() + 60 };
+    my $args;
+    local *Core::User::passwd = sub { shift; $args = { @_ }; return { user_id => 42 } };
+    my $result = $service->passwd_reset_verify(
+        login => 'person@example.com', token => 'test-token', password => 'NewPassword1!',
+    );
+    is( $result->{msg}, 'Password reset successful', 'accepts the token' );
+    is_deeply( $args, {
+        login => 'person@example.com', user_id => 42, password => 'NewPassword1!', admin => 1,
+    }, 'passes the token account to the password helper' );
 };
 
 subtest 'rate limits, busy accounts and persistence failures are explicit' => sub {
@@ -191,18 +207,96 @@ subtest 'invalid inputs cannot change password or send mail' => sub {
     our @ISA = ('Core::User::Passwd');
     sub user_id { 42 }
     sub logins { $_[0] }
-    sub items { [ $_[0] ] }
-    sub set_password { $_[0]->{fail} eq 'account' ? undef : 1 }
-    sub delete_user_sessions { $_[0]->{fail} eq 'sessions' ? undef : 0 }
-    sub set { $_[0]->{fail} eq 'user' ? undef : 1 }
-    sub make_password { 'test-hash' }
-    sub get { { user_id => 42 } }
+    sub items { [ values %{ $_[0]->{accounts} } ] }
+    sub id {
+        my ($self, $name, $types, %args) = @_;
+        return undef unless $args{user_id} == 42;
+        return $self->{accounts}{lc $name};
+    }
+    sub get_login { 'primary' }
+    sub rollback { $_[0]->{rolled_back} = 1 }
+    sub delete_user_sessions { $_[0]->{fail} && $_[0]->{fail} eq 'sessions' ? undef : 0 }
+    sub set {
+        my ($self, %values) = @_;
+        return undef if ($self->{fail} // '') eq 'user';
+        $self->{password} = $values{password};
+        return 1;
+    }
+    sub make_password { "hash:$_[1]" }
+    sub verify_password { $_[2] eq "hash:$_[1]" }
+    sub get { { user_id => 42, password => $_[0]->{password} } }
+}
+{
+    package Test::ResetPasswordAccount;
+    sub get_login { $_[0]->{name} }
+    sub get_type { $_[0]->{type} }
+    sub get_password { $_[0]->{password} }
+    sub set_password {
+        my ($self, $password) = @_;
+        return undef if $self->{fail};
+        $self->{password} = "hash:$password";
+        return 1;
+    }
+    sub set_settings {
+        my ($self, $settings) = @_;
+        return undef if $self->{fail};
+        $self->{password} = $settings->{password}{hash};
+        return 1;
+    }
 }
 
+sub password_target {
+    my $primary = bless { name => 'primary', type => 'login', password => 'hash:primary-old' }, 'Test::ResetPasswordAccount';
+    my $email = bless { name => 'person@example.com', type => 'email', password => 'hash:email-old' }, 'Test::ResetPasswordAccount';
+    return bless {
+        password => 'hash:primary-old',
+        accounts => { primary => $primary, 'person@example.com' => $email },
+        login => $email,
+    }, 'Test::ResetPasswordUser';
+}
+
+subtest 'password changes are restricted to the selected identity' => sub {
+    my $target = password_target();
+    local *Core::User::Passwd::get_service = sub { $_[0] eq 'report' ? $report : $target };
+    %$report = ();
+    ok( $target->passwd( password => 'new', old_password => 'email-old' ), 'uses authenticated email when login is omitted' );
+    is( $target->{accounts}{'person@example.com'}{password}, 'hash:new', 'updates email account' );
+    is( $target->{password}, 'hash:primary-old', 'does not update user password' );
+    is( $target->{accounts}{primary}{password}, 'hash:primary-old', 'does not update another account' );
+
+    %$report = ();
+    ok( !$target->passwd( login => 'primary', password => 'new', old_password => 'new' ), 'another identity password cannot authorize the change' );
+    is( $report->{error}, 'INVALID_OLD_PASSWORD', 'reports incorrect old password' );
+
+    %$report = ();
+    ok( $target->passwd( password => 'main-new', admin => 1 ), 'admin defaults to primary login' );
+    is( $target->{password}, 'hash:main-new', 'updates user password for primary login' );
+    is( $target->{accounts}{primary}{password}, 'hash:main-new', 'synchronizes existing primary account password' );
+    is( $target->{accounts}{'person@example.com'}{password}, 'hash:new', 'leaves secondary email unchanged' );
+
+    $target->{accounts}{'person@example.com'}{password} = undef;
+    $target->{accounts}{primary}{password} = undef;
+    ok( $target->passwd( login => 'PRIMARY', password => 'again', admin => 1 ), 'matches primary login case insensitively' );
+    is( $target->{password}, 'hash:again', 'updates primary user password' );
+    is( $target->{accounts}{primary}{password}, 'hash:again', 'creates the primary account password when absent' );
+    is( $target->{accounts}{'person@example.com'}{password}, 'hash:main-new', 'preserves inherited password for a secondary identity' );
+
+    delete $target->{login};
+    %$report = ();
+    ok( !$target->passwd( password => 'new', old_password => 'again' ), 'requires an identity if the session has none' );
+    is( $report->{error}, 'Login is required', 'reports missing identity' );
+};
+
 subtest 'password helper propagates storage failures and allows zero existing sessions' => sub {
-    for my $case ('account', 'sessions', 'user', 'none') {
+    for my $case ('account', 'preserve', 'sessions', 'user', 'none') {
         %$report = ();
-        my $target = bless { fail => $case }, 'Test::ResetPasswordUser';
+        my $target = password_target();
+        $target->{fail} = $case;
+        $target->{accounts}{primary}{fail} = 1 if $case eq 'account';
+        if ( $case eq 'preserve' ) {
+            $target->{accounts}{'person@example.com'}{password} = undef;
+            $target->{accounts}{'person@example.com'}{fail} = 1;
+        }
         local *Core::User::Passwd::get_service = sub {
             return $_[0] eq 'report' ? $report : $target;
         };
@@ -212,6 +306,7 @@ subtest 'password helper propagates storage failures and allows zero existing se
         } else {
             ok( !defined $result, 'does not hide storage failure' );
             ok( $report->{error}, 'reports storage failure' );
+            ok( $target->{rolled_back}, 'rolls back partial changes' );
         }
     }
 };

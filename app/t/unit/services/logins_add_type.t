@@ -161,7 +161,8 @@ subtest 'api_set - rejects invalid allowed_ips without touching storage' => sub 
 subtest 'api_set - accepts valid allowed_ips and forwards to storage' => sub {
     my $called = 0;
     no warnings 'redefine';
-    local *Core::Base::api_set = sub { $called++; return ( login => 'user@example.com' ); };
+    local *Core::Base::api_set = sub { $called++; return { login => 'user@example.com' }; };
+    local *Core::User::Logins::get = sub { return { login => 'user@example.com' } };
 
     get_service('report')->errors; # сбрасываем ошибки, оставшиеся от предыдущих тестов
 

@@ -157,11 +157,15 @@ sub auth {
 
     # Auto-upgrade to current scheme ($N$) on successful login
     if ( $password !~ /^\$\d+\$/ ) {
-        my $new_password = $self->make_password( $args{password} );
-        if ( $login_password ) {
-            $login->set_password( $new_password );
+        my $saved;
+        if ( $login_password || lc($login->get_login) ne lc($self->get_login // '') ) {
+            $saved = $login->set_password( $args{password} );
         } else {
-            $self->set( password => $new_password );
+            $saved = $self->set( password => $self->make_password( $args{password} ) );
+        }
+        unless ( defined $saved ) {
+            $self->report->add_error('Unable to upgrade password');
+            return undef;
         }
     }
 

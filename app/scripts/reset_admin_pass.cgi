@@ -38,7 +38,10 @@ unless ( $login ) {
 }
 
 my $new_password = passgen( 32 );
-$login->set_password( $new_password );
+unless ( $user->passwd( login => $user_primary_login, password => $new_password, admin => 1 ) ) {
+    say "Error: can't change password";
+    exit 1;
+}
 
 say sprintf("Password: %s", $new_password );
 

@@ -253,12 +253,12 @@ sub api_set {
         unless ( _validate_allowed_ips( $args{settings}->{allowed_ips} ) ) {
             report->status( 400 );
             report->add_error('Incorrect allowed_ips format (expected IP or CIDR, e.g. 1.2.3.4 or 10.0.0.0/8)' );
-            return undef;
+            return;
         }
     }
 
-    my %ret = $self->SUPER::api_set( %args );
-    return undef unless %ret;
+    my $ret = $self->SUPER::api_set( %args );
+    return unless $ret;
 
     if ( $args{primary} ) {
         # Если этот логин уже является primary у другого пользователя - снимаем его оттуда
@@ -276,9 +276,20 @@ sub api_set {
         );
     }
 
-    $self->set_password( $args{password} ) if $args{password};
+    if ( $args{password} ) {
+        my $user = $self->user->id( $self->get_user_id );
+        unless ( $user ) {
+            $self->rollback;
+            report->add_error('User not found');
+            return;
+        }
+        unless ( $user->_set_login_password( $self, $args{password} ) ) {
+            $self->rollback;
+            return;
+        }
+    }
 
-    return %ret;
+    return scalar $self->get;
 }
 
 sub is_primary {

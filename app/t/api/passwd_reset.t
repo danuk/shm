@@ -11,7 +11,7 @@ subtest 'Attempt to send a user password reset request' => sub {
         url => 'v1/user/passwd/reset',
         method => 'POST',
         data => {
-            email => 'danuk',
+            login => 'danuk',
         },
     );
 
@@ -29,7 +29,7 @@ subtest 'Delete password reset request from spool' => sub {
           user_id => 40092,
           prio => 100,
           status => 'NEW',
-          settings => undef,
+          settings => { reset_login => 'danuk' },
           user_service_id => undef,
           response => undef,
           event => {
@@ -48,7 +48,7 @@ subtest 'Delete password reset request from spool' => sub {
     }));
 
     $spool->id( $row->{id} )->delete();
-    $user->passwd( password => 'danuk' );
+    $user->passwd( password => 'danuk', admin => 1 );
     $user->commit();
 };
 

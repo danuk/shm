@@ -12,6 +12,8 @@ use Core::Utils qw(
     passgen
 );
 
+our $RESET_CONTEXT;
+
 sub passwd {
     my $self = shift;
     my %args = (
@@ -32,42 +34,32 @@ sub passwd {
         $user = get_service('user', _id => $args{user_id} );
     }
 
-    # auth() checks the account's own password (accounts.settings.password.hash)
-    # first and falls back to users.password, so both must be handled here.
-    # Without an explicit `login` the password is changed for all login/email
-    # accounts of the user, since any of them can be used to log in.
-    my @logins;
-    if ( $args{login} ) {
-        my $login_obj = $user->logins->id( $args{login}, ['login','email'], user_id => $user->user_id );
-        unless ( $login_obj ) {
-            $report->add_error('Account not found');
-            return undef;
-        }
-        @logins = ( $login_obj );
-    } else {
-        @logins = @{ $user->logins->items(
-            admin => 1,
-            where => {
-                user_id => $user->user_id,
-                type => { '-in' => ['login','email'] },
-            },
-        ) || [] };
+    my $login_name = $args{login};
+    if ( !$login_name && $args{admin} ) {
+        $login_name = $user->get_login;
+    } elsif ( !$login_name && $self->{login}
+        && ($self->{login}->get_type eq 'login' || $self->{login}->get_type eq 'email') ) {
+        $login_name = $self->{login}->get_login;
+    }
+    unless ( $login_name ) {
+        $report->add_error('Login is required');
+        return undef;
     }
 
+    my $login = $user->logins->id( $login_name, ['login','email'], user_id => $user->user_id );
+    unless ( $login ) {
+        $report->add_error('Account not found');
+        return undef;
+    }
     unless ( $args{admin} ) {
-        my $user_password = $user->get->{password};
-        my @stored = grep { $_->[0] } (
-            ( map { [ $_->get_password || $user_password, $_->get_login ] } @logins ),
-            [ $user_password, $user->get_login ],
-        );
-
-        if ( @stored ) {
+        my $stored = $login->get_password || $user->get->{password};
+        if ( $stored ) {
             # User has an existing password — must verify it before changing.
             unless ( $args{old_password} ) {
                 $report->add_error('OLD_PASSWORD_REQUIRED');
                 return undef;
             }
-            unless ( grep { $user->verify_password( $args{old_password}, $_->[0], $_->[1] ) } @stored ) {
+            unless ( $user->verify_password( $args{old_password}, $stored, $login->get_login ) ) {
                 $report->add_error('INVALID_OLD_PASSWORD');
                 return undef;
             }
@@ -76,23 +68,54 @@ sub passwd {
         # a new password without verification.
     }
 
-    for my $login (@logins) {
-        unless ( defined $login->set_password( $args{password} ) ) {
-            $report->add_error('Unable to save account password');
-            return undef;
-        }
+    unless ( $user->_set_login_password( $login, $args{password} ) ) {
+        $user->rollback;
+        return undef;
     }
 
     unless ( defined get_service('sessions')->delete_user_sessions( user_id => $user->user_id ) ) {
+        $user->rollback;
         $report->add_error('Unable to terminate user sessions');
         return undef;
     }
+    return scalar $user->get;
+}
 
-    unless ( defined $user->set( password => $user->make_password( $args{password} ) ) ) {
-        $report->add_error('Unable to save user password');
+sub _set_login_password {
+    my ( $self, $login, $password ) = @_;
+    my $primary = lc($login->get_login) eq lc($self->get_login // '');
+
+    # Freeze inherited hashes before changing the fallback used by other accounts.
+    if ( $primary && $self->get->{password} ) {
+        my $accounts = $self->logins->items(
+            admin => 1,
+            where => {
+                user_id => $self->user_id,
+                type => { '-in' => ['login', 'email', 'phone'] },
+            },
+        );
+        unless ( defined $accounts ) {
+            report->add_error('Unable to list accounts');
+            return undef;
+        }
+        for my $account ( @$accounts ) {
+            next if lc($account->get_login) eq lc($login->get_login) || $account->get_password;
+            unless ( defined $account->set_settings({ password => { hash => $self->get->{password} } }) ) {
+                report->add_error('Unable to preserve account password');
+                return undef;
+            }
+        }
+    }
+
+    unless ( defined $login->set_password( $password ) ) {
+        report->add_error('Unable to save account password');
         return undef;
     }
-    return scalar $user->get;
+    if ( $primary && !defined $self->set( password => $self->make_password( $password ) ) ) {
+        report->add_error('Unable to save user password');
+        return undef;
+    }
+    return 1;
 }
 
 sub set_new_passwd {
@@ -106,13 +129,17 @@ sub set_new_passwd {
     return undef if $self->is_admin && !$args{admin};
 
     my $new_password = passgen( $args{len} );
+    my $login = $args{login};
+    if ( !$login && $RESET_CONTEXT && $RESET_CONTEXT->{user_id} == $self->user_id ) {
+        $login = $RESET_CONTEXT->{login};
+    }
 
     # Skip the old_password check in passwd(): this is a system-generated
     # reset (e.g. via password-reset email), the caller can't know the old
     # password. Without `admin => 1` passwd() bails out with
     # OLD_PASSWORD_REQUIRED for any account that already has a password,
     # so the new password would be emailed but never actually saved.
-    my $ret = $self->passwd( password => $new_password, admin => 1 );
+    my $ret = $self->passwd( password => $new_password, admin => 1, $login ? ( login => $login ) : () );
     return undef unless $ret;
 
     return $new_password;
@@ -189,7 +216,9 @@ sub passwd_reset_request {
     }
 
     unless ( cfg('cli')->{use_for_reset_password} ) {
-        $self->make_event( 'user_password_reset' );
+        $self->make_event( 'user_password_reset', settings => {
+            reset_login => $existing_user ? $login_str : $self->get_login,
+        } );
         return { msg => 'Successful' };
     }
 
@@ -364,7 +393,7 @@ sub passwd_reset_code_verify {
         report->add_error('Unable to invalidate password reset code');
         return undef;
     }
-    my $result = $user->passwd( password => $args{password}, admin => 1 );
+    my $result = $user->passwd( login => $email, password => $args{password}, admin => 1 );
     unless ( $result && report->is_success ) {
         $user->rollback;
         report->add_error('Password reset failed');
@@ -490,19 +519,32 @@ sub passwd_reset_verify {
     # Actually persist the new password. `admin => 1` bypasses the
     # old_password check in passwd() — by design, whoever resets a
     # forgotten password via a mailed token cannot supply the old one.
+    my $user_id = $login_obj->get_user_id;
     my $ret = $self->passwd(
         password => $args{password},
         admin    => 1,
-        user_id  => $login_obj->get_user_id,
+        user_id  => $user_id,
+        login    => $login_obj->get_login,
     );
     return { msg => 'Password reset failed' } unless $ret;
 
-    $login_obj->set_settings({
+    $login_obj = $self->logins->id( $login_str, ['login','email'], user_id => $user_id );
+    unless ( $login_obj ) {
+        $self->rollback;
+        report->add_error('Account not found');
+        return undef;
+    }
+    my $saved = $login_obj->set_settings({
         reset_password => undef,
         email => {
             verified => 1,
         },
     });
+    unless ( defined $saved ) {
+        $self->rollback;
+        report->add_error('Unable to invalidate password reset token');
+        return undef;
+    }
 
     return { msg => 'Password reset successful' };
 }

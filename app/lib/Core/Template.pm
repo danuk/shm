@@ -243,6 +243,12 @@ sub parse {
     };
 
     my $result = "";
+    # Existing reset templates call user.set_new_passwd without arguments.
+    local $Core::User::Passwd::RESET_CONTEXT =
+        $task && blessed($task) && uc($args{event_name} // '') eq 'USER_PASSWORD_RESET'
+        && $task->get_user_id && $task->get_settings->{reset_login}
+        ? { user_id => $task->get_user_id, login => $task->get_settings->{reset_login} }
+        : undef;
     unless ($template->process( $source, $vars, \$result )) {
         my $err = "Template render error: " . $template->error();
         logger->error( $err );
