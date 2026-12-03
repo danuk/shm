@@ -173,7 +173,11 @@ sub _incoming_chat_id {
     } elsif ( $update_type eq 'bot_started' || $update_type eq 'bot_added' ) {
         return $res->{chat_id};
     } elsif ( my $cb = $self->get_callback ) {
-        return $cb->{message}->{recipient}->{chat_id};
+        # В апдейте message_callback MAX кладёт исходное сообщение на ВЕРХНИЙ
+        # уровень (рядом с callback), а не внутрь callback — иначе chat_id
+        # оставался пустым, auth() отваливался и любая inline-кнопка приводила
+        # к USER_NOT_FOUND + «Unknown recipient» при ответе.
+        return $res->{message}->{recipient}->{chat_id} // $cb->{message}->{recipient}->{chat_id};
     }
 
     return undef;
