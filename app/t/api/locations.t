@@ -30,6 +30,14 @@ subtest '/system/locations - requires auth' => sub {
     is( $json->{status}, 401, 'unauthenticated request is rejected' );
 };
 
+subtest '/user/email/verify-link - public route is registered' => sub {
+    my $json = decode_json( qx(
+        curl -s -H "Content-Type: application/json" -X POST -d '{}' "http://api/shm/v1/user/email/verify-link"
+    ) );
+    is( $json->{status}, 400, 'unauthenticated request reaches parameter validation' );
+    is( $json->{error}, 'Field required: email', 'a required field is reported' );
+};
+
 subtest '/system/locations - user-facing locations only' => sub {
     my $json = api_get( 'system/locations?limit=0', login => 'admin', password => 'admin' );
 

@@ -28,7 +28,7 @@ sub gen_captcha {
 
     my $answer    = $op eq '+' ? $a + $b : $a - $b;
     my $timestamp = time();
-    my $secret    = cfg('billing')->{captcha_secret} // 'shm_captcha_default_key';
+    my $secret    = cfg('api')->{captcha_secret} // 'shm_captcha_default_key';
 
     my $answer_hash = sha256_hex( "$answer|$secret" );
     my $sig   = hmac_sha1( "$answer_hash|$timestamp", $secret );
@@ -61,7 +61,7 @@ sub verify_captcha {
     return 0 unless defined $stored_answer_hash && defined $timestamp && defined $sig;
     return 0 if time() - $timestamp > 300;  # 5 minute expiry
 
-    my $secret   = cfg('billing')->{captcha_secret} // 'shm_captcha_default_key';
+    my $secret   = cfg('api')->{captcha_secret} // 'shm_captcha_default_key';
     my $expected = hmac_sha1( "$stored_answer_hash|$timestamp", $secret );
 
     # Constant-time comparison to prevent timing attacks

@@ -163,6 +163,7 @@ sub reg {
         login => undef,
         login_type => 'email',
         password => undef,
+        code => undef,
         captcha_token => undef,
         captcha_answer => undef,
         @_,
@@ -175,6 +176,7 @@ sub reg {
             login    => $args{login},
             login_type => $args{login_type},
             password => $args{password},
+            code => $args{code},
             captcha_token => $args{captcha_token},
             captcha_answer => $args{captcha_answer},
         },
@@ -187,6 +189,18 @@ sub reg {
     }
 
     my $answer = $response->json_content || {};
+
+    my $registration = exists $answer->{email_validation_required} ? $answer
+        : ref $answer->{data} eq 'ARRAY' ? $answer->{data}->[0]
+        : ref $answer->{data} eq 'HASH' ? $answer->{data}
+        : $answer;
+    if ( ref $registration eq 'HASH' && $registration->{email_validation_required} ) {
+        return {
+            email_validation_required => $registration->{email_validation_required},
+            email_validation => $registration->{email_validation},
+            email => $registration->{email},
+        };
+    }
 
     if ( $answer->{token} ) {
         $self->save_auth_token(

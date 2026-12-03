@@ -247,7 +247,7 @@ sub version_info {
 
 sub api_data_by_auth {
     my $self = shift;
-    my $billing = $self->data_by_name('billing');
+    my $api = $self->data_by_name('api') || {};
     my $oauth2 = $self->data_by_name('oauth2') || {};
     my $telegram = $self->data_by_name('telegram') || {};
     my $passkey = $self->data_by_name('passkey') || {};
@@ -281,16 +281,18 @@ sub api_data_by_auth {
 
     return {
         auth => {
-            enabled => ( $billing->{allow_user_auth_api} // 1 ) ? JSON::true : JSON::false,
+            enabled => ( $api->{allow_user_auth} // 1 ) ? JSON::true : JSON::false,
         },
         passkey => {
             enabled => $passkey->{enabled} ? JSON::true : JSON::false,
         },
         register => {
-            enabled => ( $billing->{allow_user_register_api} // 1 ) ? JSON::true : JSON::false,
+            enabled => ( $api->{allow_user_register} // 1 ) ? JSON::true : JSON::false,
+            email_required => $api->{allow_user_register_email} ? JSON::true : JSON::false,
+            email_validation => $api->{register_email_validation} || 'code',
         },
         captcha => {
-            enabled => $billing->{allow_user_register_captcha} ? JSON::true : JSON::false,
+            enabled => $api->{allow_user_register_captcha} ? JSON::true : JSON::false,
         },
         oauth2 => {
             providers => \%providers,

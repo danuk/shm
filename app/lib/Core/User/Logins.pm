@@ -60,7 +60,7 @@ sub id {
         my $obj = first_item $self->items(
             admin => exists $args{admin} ? $args{admin} : 1,
             where => {
-                login => $login,
+                login => lc $login,
                 ref $types eq 'ARRAY' ?
                     ( type => { '-in' => $types } ) :
                     ( type => $types ),

@@ -129,8 +129,12 @@ state $routes //= {
             partner_id => { type => 'integer', min => 2 },
             captcha_token  => { type => 'string' },
             captcha_answer => { type => 'string' },
+            code => { type => 'string', min_length => 1, max_length => 16 },
         },
-        swagger => { summary => 'Регистрация пользователя' },
+        swagger => {
+            summary => 'Регистрация пользователя',
+            description => 'Если требуется email, запрос с email и паролем создаёт пользователя и отправляет код или ссылку. Повторный запрос без code отправляет письмо повторно (с капчей, если она включена). Для режима кода повторный запрос с code подтверждает email.',
+        },
     },
 },
 '/user/referrals' => {
@@ -453,6 +457,19 @@ state $routes //= {
         controller => 'User',
         method => 'delete_email',
         swagger => { summary => 'Удаление email пользователя' },
+    },
+},
+'/user/email/verify-link' => {
+    swagger => { tags => 'Пользователи' },
+    POST => {
+        controller => 'User',
+        method => 'email_verify_link_check',
+        skip_check_auth => 1,
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+            token => { type => 'string', required => 1, min_length => 48, max_length => 48 },
+        },
+        swagger => { summary => 'Подтверждение email по ссылке' },
     },
 },
 '/user/service' => {
@@ -2385,6 +2402,7 @@ state $routes //= {
             password       => { type => 'string', required => 1, min_length => 1, max_length => 128 },
             captcha_token  => { type => 'string' },
             captcha_answer => { type => 'string' },
+            code           => { type => 'string', min_length => 1, max_length => 16 },
         },
         controller => 'Cloud',
         method => 'reg',

@@ -2,15 +2,12 @@ package Core::User;
 
 use v5.14;
 
-use parent 'Core::Base', 'Core::User::Passwd';
+use parent 'Core::Base', 'Core::User::Passwd', 'Core::User::Auth';
 use Core::Base;
 use Core::Utils qw(
     switch_user
     is_email
-    passgen
     now
-    get_cookies
-    get_user_ip
     decode_json
     add_date_time
     hash_merge
@@ -182,16 +179,6 @@ sub init {
     return $self;
 }
 
-sub authenticated {
-    my $self = shift;
-    my $config = get_service('config');
-    if ( my $user_id = $config->local('authenticated_user_id') ) {
-        return get_service('user', _id => $user_id );
-    } else {
-        return $self;
-    }
-}
-
 sub events {
     return {
         'registered' => {
@@ -230,144 +217,6 @@ sub events {
     };
 }
 
-sub auth_api_safe {
-    my $self = shift;
-    my %args = (
-        login => undef,
-        login_type => undef,
-        password => undef,
-        @_,
-    );
-
-    my $user = $self->auth( %args );
-    unless ( $user ) {
-        report->status( 401 );
-        report->add_error('Incorrect login or password' );
-        $self->set_user_fail_attempt( 'auth_api_safe', 180 ); # 5 auth/3 min
-        return;
-    }
-
-    if ( $user->is_password_auth_disabled ) {
-        report->status( 403 );
-        report->add_error('Password authentication is disabled.');
-        return undef;
-    }
-
-    my %user_settings = $user->settings;
-    if ( $user_settings{strict_ip_mode} && $user_settings{ip} ) {
-        if ( $user_settings{ip} ne get_user_ip() ) {
-            report->status( 403 );
-            report->add_error("Login from this IP is prohibited");
-            return undef;
-        }
-    }
-
-    my $otp = get_service('User::OTP');
-    if ( $otp->get_enabled($user) ) {
-        unless ( $args{otp_token} ) {
-            return {
-                login => $user->get_login,
-                otp_required => 1,
-                message => 'OTP token required'
-            };
-        }
-
-        unless ( $otp->verify_token( $otp->get_secret($user), $args{otp_token} ) ) {
-            my $backup_valid = 0;
-            if ( $otp->get_backup_codes($user) ) {
-                my @backup_codes = split(',', $otp->get_backup_codes($user));
-                if ( grep { $_ eq $args{otp_token} } @backup_codes ) {
-                    $backup_valid = 1;
-                    @backup_codes = grep { $_ ne $args{otp_token} } @backup_codes;
-                    $otp->set_settings($user, backup_codes => join(',', @backup_codes));
-                }
-            }
-
-            unless ( $backup_valid ) {
-                return {
-                    msg => 'INVALID_OTP_TOKEN',
-                    status => 'fail',
-                };
-            }
-        }
-
-        $otp->set_settings($user, verified_at => now());
-    }
-
-    my $session_id = $user->gen_session( login => $user->{login} )->{id};
-
-    $user->set( last_login => now );
-
-    return {
-        id => $session_id,
-    };
-}
-
-sub auth {
-    my $self = shift;
-    my %args = (
-        login    => undef,
-        login_type => undef,
-        password => undef,
-        skip_check_ip => 0,
-        get_smart_args( @_ ),
-    );
-
-    $args{login} = lc( $args{login} );
-    return undef unless $args{login} && $args{password};
-
-    my $login = $self->logins->id( $args{login}, $args{login_type} );
-    unless ( $login ) {
-        return undef;
-    }
-
-    if ( $login->is_expired ) {
-        $self->report->add_error('Account expired');
-        return undef;
-    }
-
-    if ( !$args{skip_check_ip} && $login->is_ip_restricted ) {
-        $self->report->add_error('Account restricted');
-        return undef;
-    }
-
-    my $self = $self->id( $login->user_id );
-    if ( $self->is_blocked ) {
-        $self->report->add_error('Account blocked');
-        return undef;
-    }
-
-    my $login_password = $login->get_password;
-    my $password = $login_password || $self->get_password;
-    return undef unless $password;
-
-    unless ( $self->verify_password( $args{password}, $password, $login->get_login ) ) {
-        $self->report->add_error('Incorrect login or password: ' . $login->get_login );
-        return undef;
-    }
-
-    # Auto-upgrade to current scheme ($N$) on successful login
-    if ( $password !~ /^\$\d+\$/ ) {
-        my $new_password = $self->make_password( $args{password} );
-        if ( $login_password ) {
-            $login->set_password( $new_password );
-        } else {
-            $self->set( password => $new_password );
-        }
-    }
-
-    $login->set_settings({
-        auth => {
-            date => now(),
-            ip => get_user_ip,
-        },
-    });
-
-    $self->{login} = $login;
-
-    return $self;
-}
-
 sub render_mail_text {
     my $self = shift;
     my %args = (
@@ -382,29 +231,6 @@ sub render_mail_text {
     $text =~ s/\{\{\s*([a-zA-Z_]\w*)\s*\}\}/defined $vars{$1} ? $vars{$1} : ''/ge;
 
     return $text;
-}
-
-sub gen_session {
-    my $self = shift;
-    my %args = (
-        usi => undef,
-        login => undef,
-        @_,
-    );
-
-    my $login = $args{login};
-
-    my $session_id = get_service('sessions')->add(
-        user_id => $self->id,
-        settings => {
-            $args{usi} ? ( usi => $args{usi} ) : (),
-            $login ? ( account => { login => $login->get_login, type => $login->get_type } ) : (),
-        },
-    );
-
-    return {
-        id => $session_id,
-    };
 }
 
 sub set_email {
@@ -460,105 +286,6 @@ sub get_email {
     return scalar @emails ? @emails[0] : {};
 }
 
-sub verify_email {
-    my $self = shift;
-    my %args = (
-        email => undef,
-        code => undef,
-        @_,
-    );
-
-    my $email = lc( $args{email} );
-    unless ( is_email( $email ) ) {
-        return { msg => 'is not email' };
-    }
-
-    # Scope the lookup to the current user, otherwise any authenticated
-    # user could probe/verify or trigger mail to another user's email login.
-    my $login = $self->logins->id( $email, ['email'], user_id => $self->id );
-    unless ( $login ) {
-        return { msg => 'email not found' };
-    }
-
-    if ( $login->settings->{email}->{verified} ) {
-        return { msg => 'Email verified successfully' };
-    }
-
-    return $args{code} ?
-        $self->email_verify_code_check( $login, $args{code} ) :
-        $self->email_verify_code_send( $login );
-}
-
-sub email_verify_code_send {
-    my $self = shift;
-    my $login = shift;
-
-    my $code = sprintf("%06d", int(rand(1000000)));
-    my $expires = time() + 600;
-
-    $login->set_settings({
-        email_verify => {
-            code => $code,
-            expires => $expires,
-        },
-    });
-
-    my $email = $login->get_login;
-
-    my $project_name = cfg('company')->{name} || 'SHM';
-    my %mail_vars = (
-        code => $code,
-        email => $email,
-        project_name => $project_name,
-    );
-
-    my $subject = $self->render_mail_text(
-        text => cfg('mail')->{email_verify}->{subject} || "$project_name - Код подтверждения email",
-        vars => \%mail_vars,
-    );
-
-    my $message = $self->render_mail_text(
-        text => cfg('mail')->{email_verify}->{message} || "Ваш код подтверждения: {{ code }}\n\nКод действителен 10 минут.",
-        vars => \%mail_vars,
-    );
-
-    $self->send_mail_message(
-        to => $email,
-        subject => $subject,
-        message => $message,
-    );
-
-    return { msg => 'Verification code sent' };
-}
-
-sub email_verify_code_check {
-    my $self = shift;
-    my $login = shift;
-    my $code = shift;
-
-    my $settings = $login->settings->{email_verify};
-    unless ( $settings ) {
-        return { msg => 'Code for email is not set' };
-    }
-
-    if ( $code ne $settings->{code} ) {
-        return { msg => 'Invalid code' };
-    }
-
-    if ( $settings->{expires} && $settings->{expires} < time() ) {
-        return { msg => 'Code expired' };
-    }
-
-    $login->set_settings({
-        email => {
-            verified => 1,
-        },
-        email_verify => undef,
-    });
-
-    return { msg => 'Email verified successfully' };
-}
-
 sub delete_email {
     my $self = shift;
     my %args = (
@@ -607,97 +334,6 @@ sub validate_attributes {
     }
 
     return $report->is_success;
-}
-
-sub reg_api_safe {
-    my $self = shift;
-    my %args = (
-        login => undef,
-        login_type => 'login',
-        password => passgen(16),
-        partner_id => undef,
-        @_,
-    );
-
-    my $allow_user_register_api = cfg('billing')->{allow_user_register_api} // 1;
-    unless ( $allow_user_register_api ) {
-        report->status( 403 );
-        report->add_error("Registration of new users is prohibited");
-        return undef;
-    }
-
-    if ( cfg('billing')->{allow_user_register_captcha} ) {
-        unless ( $self->verify_captcha(
-            token  => $args{captcha_token},
-            answer => $args{captcha_answer},
-        ) ) {
-            report->status( 403 );
-            report->add_error('Invalid captcha');
-            return undef;
-        }
-    }
-
-    if ( $args{login} && $self->check_exists_logins( login => $args{login} ) ) {
-        report->status( 409 );
-        report->add_error('Login already in use');
-        return undef;
-    }
-
-    $self->set_user_fail_attempt( 'reg_api_safe', 3600 ); # 5 regs/hour
-
-    return $self->reg(
-        $args{login} ? ( login => $args{login} ) : (),
-        $args{login_type} ? ( login_type => $args{login_type} ) : (),
-        $args{password} ? ( password => $args{password} ) : (),
-        $args{partner_id} ? ( partner_id => $args{partner_id} ) : (),
-    );
-}
-
-sub reg {
-    my $self = shift;
-    my %args = (
-        login => undef,
-        login_type => 'login',
-        password => undef,
-        partner_id => undef,
-        get_smart_args( @_ ),
-    );
-
-    $args{settings}{ip} = get_user_ip();
-
-    my $password = $self->make_password( $args{password} ) if $args{password};
-
-    my $partner_id = delete $args{partner_id} || get_cookies('partner_id');
-    if ( $partner_id ) {
-        $args{partner_id} = $partner_id if $self->id( $partner_id );
-        delete $args{partner_id} if $partner_id == $self->id;
-    }
-
-    my $user = $self->create( %args, password => $password );
-    unless ( $user ) {
-        get_service('report')->add_error("Can't create new user");
-        return undef;
-    }
-
-    if ( $args{login} ) {
-        if ( $args{login_type} eq 'email' ) {
-            unless ( is_email( $args{login} ) ) {
-                get_service('report')->add_error("Incorrect email address");
-                return undef;
-            }
-        }
-
-        my $ret = $user->logins->add( login => $args{login}, type => $args{login_type} );
-        unless ( $ret ) {
-            get_service('report')->add_error("Can't create login");
-            return undef;
-        }
-        $user->{login} = $user->logins->id( $args{login}, $args{login_type} );
-    }
-
-    $user->make_event( 'registered' );
-
-    return $user;
 }
 
 sub check_exists_logins {
@@ -1159,8 +795,6 @@ sub profile {
 
     return %{ $item->{data} || {} };
 }
-
-sub auth_login { shift->{login} };
 
 sub logins {
     my $self = shift;
