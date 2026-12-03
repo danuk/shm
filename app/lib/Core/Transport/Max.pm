@@ -228,6 +228,11 @@ sub _verify_contact_hash {
 
     $vcf =~ s/\\r\\n/\r\n/g;
 
+    # vcf_info is a character string after JSON decode; the HMAC must be
+    # computed over its UTF-8 bytes, otherwise Digest::SHA dies with
+    # "Wide character in subroutine entry" on non-ASCII names
+    utf8::encode( $vcf ) if utf8::is_utf8( $vcf );
+
     return lc( hmac_sha256_hex( $vcf, $token ) ) eq lc( $hash );
 }
 
