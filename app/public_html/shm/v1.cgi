@@ -2409,6 +2409,26 @@ state $routes //= {
         args => { format => 'json' },
     },
 },
+'/admin/cloud/user/email' => {
+    swagger => { tags => 'Cloud SHM' },
+    PUT => {
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+        },
+        controller => 'Cloud',
+        method => 'set_email',
+        args => { format => 'json' },
+    },
+    POST => {
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+            code => { type => 'string', min_length => 1, max_length => 16 },
+        },
+        controller => 'Cloud',
+        method => 'verify_email',
+        args => { format => 'json' },
+    },
+},
 '/admin/cloud/user/auth' => {
     swagger => {
         tags => 'Cloud SHM',

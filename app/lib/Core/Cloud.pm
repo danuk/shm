@@ -216,6 +216,69 @@ sub reg {
     return { successful => 1 };
 }
 
+sub set_email {
+    my $self = shift;
+    my %args = @_;
+
+    my $result = $self->_email_request(
+        method => 'put',
+        content => { email => $args{email} },
+        messages => ['Successful', 'already in use'],
+    ) or return undef;
+
+    return $self->verify_email( email => $args{email} );
+}
+
+sub verify_email {
+    my $self = shift;
+    my %args = @_;
+
+    return $self->_email_request(
+        method => 'post',
+        content => {
+            email => $args{email},
+            defined $args{code} ? ( code => $args{code} ) : (),
+        },
+        messages => defined $args{code}
+            ? ['Email verified successfully']
+            : ['Verification code sent', 'Email verified successfully'],
+    );
+}
+
+sub _email_request {
+    my $self = shift;
+    my %args = @_;
+
+    my $response = $self->cloud_request(
+        url => '/shm/v1/user/email',
+        method => $args{method},
+        content => $args{content},
+    ) or return undef;
+    return undef unless $response->is_success;
+
+    return $self->_cloud_message_result( $response, $args{messages}, 'Invalid cloud email response' );
+}
+
+sub _cloud_message_result {
+    my ( $self, $response, $messages, $invalid_response ) = @_;
+
+    my $answer = $response->json_content;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY';
+    unless ( ref $result eq 'HASH' && defined $result->{msg} ) {
+        report->status( 502 );
+        report->add_error($invalid_response);
+        return undef;
+    }
+    unless ( grep { $_ eq $result->{msg} } @$messages ) {
+        report->status( 400 );
+        report->add_error( $result->{msg} );
+        return undef;
+    }
+
+    return $result;
+}
+
 sub auth {
     my $self = shift;
     my %args = (
