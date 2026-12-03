@@ -259,6 +259,53 @@ sub _email_request {
     return $self->_cloud_message_result( $response, $args{messages}, 'Invalid cloud email response' );
 }
 
+sub passwd_reset_code_request {
+    my $self = shift;
+    my %args = @_;
+
+    return $self->_passwd_reset_code_request(
+        path => '/shm/v1/user/passwd/reset/code',
+        content => { email => $args{email} },
+        message => 'Password reset code requested',
+    );
+}
+
+sub passwd_reset_code_verify {
+    my $self = shift;
+    my %args = @_;
+
+    return $self->_passwd_reset_code_request(
+        path => '/shm/v1/user/passwd/reset/code/verify',
+        content => { map { $_ => $args{$_} } qw(email code password) },
+        message => 'Password reset successful',
+    );
+}
+
+sub _passwd_reset_code_request {
+    my $self = shift;
+    my %args = @_;
+
+    # Recovery must work without saved cloud credentials.
+    my $response = $self->http(
+        url => CLOUD_URL . $args{path},
+        method => 'post',
+        content => $args{content},
+    );
+    unless ( $response ) {
+        report->status( 502 );
+        report->add_error('Cloud service unavailable');
+        return undef;
+    }
+    unless ( $response->is_success ) {
+        my $answer = $response->json_content;
+        my $error = ref $answer eq 'HASH' ? $answer->{error} : undef;
+        report->status( $response->code == 401 ? 400 : $response->code );
+        report->add_error( $error || $response->decoded_content || 'Password recovery failed' );
+        return undef;
+    }
+    return $self->_cloud_message_result( $response, [$args{message}], 'Invalid cloud password recovery response' );
+}
+
 sub _cloud_message_result {
     my ( $self, $response, $messages, $invalid_response ) = @_;
 

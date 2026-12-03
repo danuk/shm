@@ -2409,6 +2409,30 @@ state $routes //= {
         args => { format => 'json' },
     },
 },
+'/admin/cloud/user/passwd/reset/code' => {
+    swagger => { tags => 'Cloud SHM' },
+    POST => {
+        controller => 'Cloud',
+        method => 'passwd_reset_code_request',
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/user/passwd/reset/code/verify' => {
+    swagger => { tags => 'Cloud SHM' },
+    POST => {
+        controller => 'Cloud',
+        method => 'passwd_reset_code_verify',
+        params => {
+            email => { type => 'email', required => 1, max_length => 254 },
+            code => { type => 'string', required => 1, min_length => 6, max_length => 6 },
+            password => { type => 'string', required => 1, min_length => 8, max_length => 128 },
+        },
+        args => { format => 'json' },
+    },
+},
 '/admin/cloud/user/email' => {
     swagger => { tags => 'Cloud SHM' },
     PUT => {
