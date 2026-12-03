@@ -33,6 +33,34 @@ use Core::Transport::Ssh;
     sub warning { }
 }
 
+{
+    package SSHTimeoutTest::SSH;
+    sub new { bless { behavior => $_[1] }, $_[0] }
+    sub error { undef }
+    sub open_ex {
+        my $self = shift;
+        my ($read_fh, $write_fh);
+        pipe($read_fh, $write_fh) or die "pipe failed: $!";
+        my $pid = fork();
+        defined $pid or die "fork failed: $!";
+        if ($pid == 0) {
+            close $read_fh;
+            if ($self->{behavior} eq 'timeout') {
+                sleep 10; # parent must kill this child when alarm fires
+                POSIX::_exit(99);
+            }
+            if ($self->{behavior} eq 'signal') {
+                kill 'TERM', $$;
+                POSIX::_exit(99);
+            }
+            close $write_fh;
+            POSIX::_exit($self->{behavior} eq 'error' ? 7 : 0);
+        }
+        close $write_fh;
+        return (undef, $read_fh, undef, $pid);
+    }
+}
+
 sub run_case {
     my ($behavior) = @_;
     my ($key_fh, $key_path) = tempfile('shm-ssh-timeout-XXXX', TMPDIR => 1, UNLINK => 0);
@@ -58,29 +86,7 @@ sub run_case {
         local *Core::Transport::Ssh::get_ssh_host = sub {
             return defined $_[0] ? 'root@127.0.0.1' : undef;
         };
-        local *Net::OpenSSH::new = sub { bless {}, 'Net::OpenSSH' };
-        local *Net::OpenSSH::error = sub { undef };
-        local *Net::OpenSSH::open_ex = sub {
-            my ($read_fh, $write_fh);
-            pipe($read_fh, $write_fh) or die "pipe failed: $!";
-            my $pid = fork();
-            defined $pid or die "fork failed: $!";
-            if ($pid == 0) {
-                close $read_fh;
-                if ($behavior eq 'timeout') {
-                    sleep 10; # parent must kill this child when alarm fires
-                    POSIX::_exit(99);
-                }
-                if ($behavior eq 'signal') {
-                    kill 'TERM', $$;
-                    POSIX::_exit(99);
-                }
-                close $write_fh;
-                POSIX::_exit($behavior eq 'error' ? 7 : 0);
-            }
-            close $write_fh;
-            return (undef, $read_fh, undef, $pid);
-        };
+        local *Net::OpenSSH::new = sub { SSHTimeoutTest::SSH->new($behavior) };
 
         my $exec = sub {
             ($status, $result) = $transport->exec(
