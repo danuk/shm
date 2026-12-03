@@ -435,18 +435,26 @@ sub reset_user_ip {
         @_,
     );
 
-    my $response = $self->cloud_request(
-        url => '/cloud/user/reset',
+    my $response = $self->http(
+        url => CLOUD_URL . '/cloud/user/reset',
         method => 'post',
         content => {
             login    => $args{login},
             password => $args{password},
         },
-    ) || return undef;
+    );
+
+    unless ( $response ) {
+        report->status( 502 );
+        report->add_error('Cloud service unavailable');
+        return undef;
+    }
 
     unless ( $response->is_success ) {
-        report->status( 400 );
-        report->add_error( $response->decoded_content || 'ERROR' );
+        my $answer = $response->json_content;
+        my $error = ref $answer eq 'HASH' ? $answer->{error} : undef;
+        report->status( $response->code == 401 ? 400 : $response->code );
+        report->add_error( $error || $response->decoded_content || 'IP reset failed' );
         return undef;
     }
 
