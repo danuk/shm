@@ -1595,10 +1595,43 @@ state $routes //= {
     GET => {
         controller => 'Cloud',
         method => 'get_user',
+        args => { format => 'json' },
     },
     PUT => {
         controller => 'Cloud',
-        method => 'reg_user',
+        method => 'reg',
+        required => ['login', 'password'],
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/user/email' => {
+    PUT => {
+        controller => 'Cloud',
+        method => 'set_email',
+        required => ['email'],
+        args => { format => 'json' },
+    },
+    POST => {
+        controller => 'Cloud',
+        method => 'verify_email',
+        required => ['email'],
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/user/passwd/reset/code' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'passwd_reset_code_request',
+        required => ['email'],
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/user/passwd/reset/code/verify' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'passwd_reset_code_verify',
+        required => ['email', 'code', 'password'],
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/user/auth' => {
@@ -1608,28 +1641,39 @@ state $routes //= {
     POST => {
         controller => 'Cloud',
         required => ['login','password'],
-        method => 'login_user',
+        method => 'auth',
+        args => { format => 'json' },
+    },
+    PUT => {
+        controller => 'Cloud',
+        required => ['login','password'],
+        method => 'reset_user_ip',
+        args => { format => 'json' },
     },
     DELETE => {
         controller => 'Cloud',
-        method => 'logout_user',
+        method => 'logout',
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/paysystems' => {
     GET => {
         controller => 'Cloud',
         method => 'paysystems',
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/currencies' => {
     GET => {
         controller => 'Cloud::Currency',
         method => 'currencies',
+        args => { format => 'json' },
     },
     POST => {
         controller => 'Cloud::Currency',
         method => 'save',
         required => ['currencies'],
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/proxy/*' => {
@@ -1823,7 +1867,9 @@ if ( my $p = $router->match( sprintf("%s:%s", $ENV{REQUEST_METHOD}, $uri )) ) {
         );
     } elsif ( $ENV{REQUEST_METHOD} eq 'PUT' ) {
         my $ret = $service->$method( %args );
-        if ( length $ret ) {
+        if ( ($args{format} || '') eq 'json' && ref $ret ) {
+            @data = ( $ret );
+        } elsif ( defined $ret && length $ret ) {
             if ( ref $ret eq 'HASH' ) {
                 push @data, $ret;
             } elsif ( ref $ret eq 'ARRAY' ) {

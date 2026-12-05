@@ -125,8 +125,10 @@ sub send {
 
 sub HTTP::Response::json_content {
     my $self = shift;
-    return undef unless $self->header('content-type') =~ m/application\/json/gi;
-    return decode_json( $self->decoded_content );
+    my $content = $self->decoded_content;
+    return undef unless ($self->header('content-type') || '') =~ m/application\/json/i
+        || $content =~ /^\s*[\{\[]/;
+    return decode_json( $content );
 }
 
 sub lwp {
