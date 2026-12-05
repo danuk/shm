@@ -237,6 +237,9 @@ sub email_verify_code_send {
     my $self = shift;
     my $login = shift;
 
+    my $email = $login->get_login;
+    return undef unless $self->_limit_security_email_send( $email );
+
     my $code = sprintf("%06d", int(rand(1000000)));
     my $expires = time() + 600;
 
@@ -252,8 +255,6 @@ sub email_verify_code_send {
         report->add_error('Unable to save email verification code');
         return undef;
     }
-
-    my $email = $login->get_login;
 
     my $project_name = cfg('company')->{name} || 'SHM';
     my %mail_vars = (
@@ -352,8 +353,9 @@ sub email_verify_link_send {
     my $uri = email_verify_link_url() or return undef;
     my $template = cfg('mail')->{email_verify_link}->{message};
 
-    my $token = random_string(48);
     my $email = $login->get_login;
+    return undef unless $self->_limit_security_email_send( $email );
+    my $token = random_string(48);
     $uri->fragment( to_query_string({ verify_email => $email, token => $token }) );
     my $saved = $login->set_settings({
         email_verify_link => {

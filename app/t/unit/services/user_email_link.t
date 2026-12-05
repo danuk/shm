@@ -41,6 +41,7 @@ local *Core::User::Auth::cfg = sub {
     return {};
 };
 local *Core::User::Auth::report = sub { $report };
+local *Core::User::Passwd::_limit_security_email_send = sub { 1 };
 local *Core::User::send_mail_message = sub { my ($self, %args) = @_; $message = $args{message}; return 1 };
 local *Core::User::logins = sub { return bless {}, 'Test::LinkLogins' };
 local *Test::LinkLogins::id = sub { return $_[1] eq 'person+tag@example.com' ? $login : undef };

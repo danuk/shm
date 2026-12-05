@@ -47,7 +47,8 @@ use Core::User;
 }
 
 my $service = bless {}, 'Core::User';
-my ($login, $user, $lookup, %attempts);
+my ($login, $user, $lookup, %attempts, %cooldown);
+my $clock = 0;
 my $report = bless {}, 'Test::ResetCodeReport';
 my $code = '012345';
 
@@ -55,6 +56,16 @@ no warnings 'redefine';
 local *Core::User::Passwd::report = sub { $report };
 local *Core::User::Passwd::cfg = sub { return {} };
 local *Core::User::Passwd::rand = sub { 12345 };
+local *Core::User::Passwd::_limit_security_email_send = sub {
+    my ($self, $email) = @_;
+    if ( exists $cooldown{$email} && $cooldown{$email} > $clock ) {
+        $report->status(429);
+        $report->add_error('Please wait');
+        return undef;
+    }
+    $cooldown{$email} = $clock + 180;
+    return 1;
+};
 local *Core::User::get_user_fail_attempt = sub { $attempts{$_[1]} // 0 };
 local *Core::User::set_user_fail_attempt = sub { ++$attempts{$_[1]} };
 local *Core::User::rollback = sub { $user->{rolled_back} = 1 };
@@ -70,6 +81,8 @@ sub setup {
     $user = bless {}, 'Test::ResetCodeUser';
     %$report = ();
     %attempts = ();
+    %cooldown = ();
+    $clock = 0;
 }
 
 sub confirm {
@@ -94,7 +107,7 @@ subtest 'request sends a separate hashed code, with cooldown and resend invalida
     ok( !defined $service->passwd_reset_code_request( email => 'person@example.com' ), 'prevents immediate resend' );
     is( $report->{status}, 429, 'cooldown is explicit' );
     %$report = ();
-    $login->settings->{reset_password_code}{sent_at} -= 61;
+    $clock += 180;
     {
         local *Core::User::Passwd::rand = sub { 654321 };
         ok( $service->passwd_reset_code_request( email => 'person@example.com' ), 'resends after cooldown' );

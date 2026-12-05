@@ -169,6 +169,27 @@ sub send_mail_message {
     );
 }
 
+sub _limit_security_email_send {
+    my ( $self, $recipient ) = @_;
+    my $key = 'SHM:EmailSendCooldown:' . sha256_hex( lc $recipient );
+    my $cache = $self->cache;
+    my $result = $cache && $cache->redis->eval(
+        "return redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) and 1 or 0",
+        1, $key, 180,
+    );
+    unless ( defined $result ) {
+        report->status( 503 );
+        report->add_error('Email send rate limit unavailable');
+        return undef;
+    }
+    unless ( $result ) {
+        report->status( 429 );
+        report->add_error('Please wait 3 minutes before requesting another email');
+        return undef;
+    }
+    return 1;
+}
+
 sub passwd_reset_request {
     my $self = shift;
     my %args = (
@@ -216,6 +237,8 @@ sub passwd_reset_request {
     }
 
     unless ( cfg('cli')->{use_for_reset_password} ) {
+        my $recipient = $self->email || 'user-id:' . $self->user_id;
+        return undef unless $self->_limit_security_email_send( $recipient );
         $self->make_event( 'user_password_reset', settings => {
             reset_login => $existing_user ? $login_str : $self->get_login,
         } );
@@ -232,23 +255,24 @@ sub passwd_reset_request {
     my $login_obj = $self->logins->id( $login_str, ['login','email'] );
     return { msg => 'Account not found' } unless $login_obj;
 
+    # Only use a supplied email if it belongs to the resolved account.
+    my $send_to = ( $email_confirmed ? $email : undef ) || $self->get_email->{email};
+    return { msg => 'Email not found' } unless $send_to;
+    return undef unless $self->_limit_security_email_send( $send_to );
+
     my $token   = passgen( 35 );
     my $expires = time() + 3600;
 
-    $login_obj->set_settings({
+    my $saved = $login_obj->set_settings({
         reset_password => {
             token => $token,
             expires => $expires,
         },
     });
-
-    # SECURITY: the reset token must only ever be delivered to an address
-    # already tied to the resolved account. Never trust a client-supplied
-    # `email` that just happens to be sent alongside a different `login` —
-    # otherwise anyone could redirect another user's reset token to an
-    # address of their choosing (login=<victim>, email=<attacker>).
-    my $send_to = ( $email_confirmed ? $email : undef ) || $self->get_email->{email};
-    return { msg => 'Email not found' } unless $send_to;
+    unless ( defined $saved ) {
+        report->add_error('Unable to save password reset link');
+        return undef;
+    }
 
     my $project_name = cfg('company')->{name} || 'SHM';
     my $url = cfg('cli')->{url};
@@ -272,11 +296,16 @@ sub passwd_reset_request {
         vars => \%mail_vars,
     );
 
-    $self->send_mail_message(
+    my $sent = $self->send_mail_message(
         to => $send_to,
         subject => $subject,
         message => $message,
     );
+    unless ( $sent ) {
+        $self->rollback;
+        report->add_error('Unable to send password reset link');
+        return undef;
+    }
 
     return { msg => 'Successful' };
 }
@@ -297,19 +326,13 @@ sub passwd_reset_code_request {
         return undef;
     }
     return undef unless $self->_passwd_reset_code_rate_limit('passwd_reset_code_request', 3600);
+    return undef unless $self->_limit_security_email_send( $email );
 
     my ($login, $user) = $self->_passwd_reset_code_account($email);
     return undef unless report->is_success;
     # Do not disclose whether an address has a recoverable account.
     my $accepted = { msg => 'Password reset code requested' };
     return $accepted unless $login;
-
-    my $previous = $login->settings->{reset_password_code} || {};
-    if ( ($previous->{sent_at} // 0) > time() - 60 ) {
-        report->status( 429 );
-        report->add_error('Please wait before requesting another code');
-        return undef;
-    }
 
     my $project_name = cfg('company')->{name} || 'SHM';
     my $code = sprintf('%06d', int(rand(1000000)));
