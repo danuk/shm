@@ -256,7 +256,7 @@ sub service_profitability {
             s.cost as base_cost,
             COUNT(DISTINCT wd.withdraw_id) as sales_count,
             COUNT(DISTINCT wd.user_id) as unique_buyers,
-            SUM(wd.total) as total_revenue,
+            SUM(wd.total + wd.bonus) as total_revenue,
             SUM(wd.bonus) as bonuses_used,
             SUM(wd.total) as net_revenue,
             AVG(wd.total) as avg_sale,
@@ -493,7 +493,8 @@ sub renewal_metrics {
 
     my $result = {
         total_services => $total_services || 0,
-        renewed_services => $renewed_services || 0,
+        # Раньше SUM возвращал ненулевой счётчик как строку в JSON.
+        renewed_services => $renewed_services ? "$renewed_services" : 0,
         renewal_rate => round($renewal_rate),
         avg_service_lifetime_days => sprintf("%.1f", $avg_lifetime_days || 0),
         period_months => $args{months},
@@ -833,7 +834,7 @@ sub charges_volume {
         $charges_by_month = $self->dbh->selectall_arrayref("
             SELECT
                 DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                SUM(total) as total_charged,
+                SUM(total + bonus) as total_charged,
                 SUM(bonus) as bonuses_used,
                 SUM(total) as net_charged,
                 COUNT(*) as transactions
@@ -852,7 +853,9 @@ sub charges_volume {
                 GROUP BY DATE_FORMAT(date, '%Y-%m')
             ), charges AS (
                 SELECT DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                       SUM(total) as total_charged, SUM(bonus) as bonuses_used
+                       SUM(total + bonus) as total_charged,
+                       SUM(bonus) as bonuses_used,
+                       SUM(total) as money_charged
                 FROM withdraw_history
                 WHERE withdraw_date IS NOT NULL $where_charge
                 GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m')
@@ -864,8 +867,8 @@ sub charges_volume {
                 IFNULL(p.revenue, 0) as revenue,
                 IFNULL(w.total_charged, 0) as total_charged,
                 IFNULL(w.bonuses_used, 0) as bonuses_used,
-                IFNULL(w.total_charged, 0) as charges,
-                IFNULL(p.revenue, 0) - IFNULL(w.total_charged, 0) as difference
+                IFNULL(w.money_charged, 0) as charges,
+                IFNULL(p.revenue, 0) - IFNULL(w.money_charged, 0) as difference
             FROM report_months m
             LEFT JOIN payments p ON m.month = p.month
             LEFT JOIN charges w ON m.month = w.month
@@ -914,7 +917,7 @@ sub charges_by_day {
     my $sql = "
         SELECT
             DATE_FORMAT(withdraw_date, '%Y-%m-%d') as day,
-            ROUND(IFNULL(SUM(total), 0), 2) as total_charged,
+            ROUND(IFNULL(SUM(total + bonus), 0), 2) as total_charged,
             ROUND(IFNULL(SUM(bonus), 0), 2) as bonuses_used,
             ROUND(IFNULL(SUM(total), 0), 2) as net_charged,
             COUNT(*) as transactions
@@ -962,7 +965,7 @@ sub charges_by_week {
         SELECT
             CONCAT(YEAR(withdraw_date), '-W', LPAD(WEEK(withdraw_date, 1), 2, '0')) as week,
             MIN(DATE_FORMAT(withdraw_date, '%Y-%m-%d')) as week_start,
-            ROUND(IFNULL(SUM(total), 0), 2) as total_charged,
+            ROUND(IFNULL(SUM(total + bonus), 0), 2) as total_charged,
             ROUND(IFNULL(SUM(bonus), 0), 2) as bonuses_used,
             ROUND(IFNULL(SUM(total), 0), 2) as net_charged,
             COUNT(*) as transactions

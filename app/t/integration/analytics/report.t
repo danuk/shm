@@ -99,7 +99,7 @@ subtest 'Current-month summaries include today and exclude tomorrow' => sub {
     is_deeply( $analytics->revenue( months => -1 ), $revenue, 'cached revenue is a report object' );
 
     my ($service) = @{ $analytics->service_profitability( months => -1, no_cache => 1 ) };
-    is( 0 + $service->{total_revenue}, 630, 'includes a charge from today' );
+    is( 0 + $service->{total_revenue}, 730, 'service value includes the charge from today and its bonus portion' );
     is( 0 + $service->{net_revenue}, 630, 'per-service net is the monetary part' );
 
     my $bonus = $analytics->bonus_metrics( months => -1, no_cache => 1 );
@@ -111,10 +111,31 @@ subtest 'Money spent is independent of the bonus portion' => sub {
     my ($today) = grep { $_->{day} eq '2026-03-20' }
         @{ $analytics->charges_by_day( current_month => 1, no_cache => 1 ) };
     is( $today->{net_charged}, 400, 'daily net for 400 money and 100 bonus is 400' );
+    is( $today->{total_charged}, 500, 'daily gross includes both payment portions' );
     is( $today->{bonuses_used}, 100, 'bonus is reported separately' );
     my $charges = $analytics->charges_volume( months => -1, no_cache => 1 );
     is( 0 + $charges->{charges_by_month}[0]{net_charged}, 630, 'monthly net uses the same calculation' );
-    is( 0 + $charges->{revenue_vs_charges}[0]{charges}, 630, 'monthly comparison uses the same calculation' );
+    is( 0 + $charges->{charges_by_month}[0]{total_charged}, 730, 'monthly gross includes bonuses' );
+    my ($comparison) = @{ $charges->{revenue_vs_charges} };
+    is( 0 + $comparison->{total_charged}, 730, 'comparison shows the full cost of services' );
+    is( 0 + $comparison->{bonuses_used}, 100, 'comparison shows the bonus portion separately' );
+    is( 0 + $comparison->{charges}, 630, 'comparison only counts money debited from the balance' );
+    is( 0 + $comparison->{difference}, 0, 'comparison subtracts monetary debits from payments' );
+};
+
+subtest 'A service paid for entirely with bonuses has a gross value' => sub {
+    $dbh->do('SAVEPOINT bonus_only');
+    $dbh->do(q{INSERT INTO services (service_id, name) VALUES (20, 'Bonus-only service')});
+    $dbh->do(q{
+        INSERT INTO withdraw_history
+            (withdraw_id, user_id, user_service_id, service_id, withdraw_date, total, bonus)
+        VALUES (20, 2, 20, 20, '2026-03-20 10:00:00', 0, 100)
+    });
+    my ($service) = grep { $_->{service_id} == 20 }
+        @{ $analytics->service_profitability( months => -1, no_cache => 1 ) };
+    is( 0 + $service->{total_revenue}, 100, 'the gross value used by the UI filter is positive' );
+    is( 0 + $service->{net_revenue}, 0, 'the wallet debit is zero' );
+    $dbh->do('ROLLBACK TO SAVEPOINT bonus_only');
 };
 
 subtest 'Rolling comparison uses the selected interval in both months' => sub {
@@ -145,6 +166,7 @@ subtest 'Weekly aggregates work with MySQL strict grouping' => sub {
     ok( defined $rows, 'weekly charges query succeeds' ) or diag $@;
     my ($week) = grep { $_->{week_start} eq '2026-03-20' } @{ $rows // [] };
     is( ($week // {})->{net_charged}, 400, 'weekly net uses the same calculation' );
+    is( ($week // {})->{total_charged}, 500, 'weekly gross includes bonuses' );
 
     $rows = eval { $analytics->revenue_by_week( months => 1, no_cache => 1 ) };
     ok( defined $rows, 'weekly revenue query succeeds' ) or diag $@;
@@ -156,7 +178,16 @@ subtest 'Renewal can cross the period boundary and counts each service once' => 
     my $renewal = $analytics->renewal_metrics( months => -1, no_cache => 1 );
     is( $renewal->{total_services}, 2, 'two services billed in March' );
     is( $renewal->{renewed_services}, 1, 'earlier charge is visible from the selected period' );
+    like( Core::Utils::encode_json( $renewal ), qr/"renewed_services":"1"/,
+        'positive renewal count retains the JSON representation of the old SUM' );
     is( $renewal->{renewal_rate}, 50, 'one of the two services has a previous charge' );
+
+    $dbh->do('SAVEPOINT without_previous_charge');
+    $dbh->do(q{UPDATE withdraw_history SET withdraw_date = NULL WHERE withdraw_id = 1});
+    my $first_charges = $analytics->renewal_metrics( months => -1, no_cache => 1 );
+    like( Core::Utils::encode_json( $first_charges ), qr/"renewed_services":0[,}]/,
+        'zero renewal count retains the numeric JSON fallback' );
+    $dbh->do('ROLLBACK TO SAVEPOINT without_previous_charge');
 
     $dbh->do(q{
         INSERT INTO withdraw_history
