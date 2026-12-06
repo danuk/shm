@@ -86,6 +86,328 @@ sub cloud_request {
     return $response;
 }
 
+sub _template_request {
+    my ( $self, $action, $method, $content ) = @_;
+    my $auth = $self->get_auth_header;
+    unless ( $auth ) {
+        report->status( 400 );
+        report->add_error('Cloud authentication required');
+        return undef;
+    }
+
+    my $headers = $self->cloud_headers;
+    $headers->{Authorization} = $auth;
+    my $response = $self->http(
+        url => CLOUD_URL . "/cloud/template/$action",
+        method => $method,
+        headers => $headers,
+        content => $content,
+    );
+    unless ( $response ) {
+        report->status( 502 );
+        report->add_error('Cloud service unavailable');
+        return undef;
+    }
+    unless ( $response->is_success ) {
+        my $answer = $response->json_content;
+        my $error = ref $answer eq 'HASH' ? $answer->{error} : undef;
+        my $status = $response->code;
+        $status = 400 if $status == 401 || $status == 403;
+        report->status( $status );
+        report->add_error( $error || $response->decoded_content || 'Cloud request failed' );
+        return undef;
+    }
+    my $answer = $response->json_content;
+    unless ( ref $answer ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_share {
+    my ( $self, %args ) = @_;
+    my $visibility = exists $args{visibility} ? $args{visibility} : 'selective';
+    my $meta = $args{meta};
+    unless ( defined $args{path} && !ref $args{path} && length $args{path}
+        && defined $visibility && !ref $visibility && ($visibility eq 'public' || $visibility eq 'selective')
+        && ref $meta eq 'HASH' && defined $meta->{description}
+        && !ref $meta->{description} && $meta->{description} =~ /\S/
+        && (!exists $meta->{category} || (defined $meta->{category} && !ref $meta->{category}
+            && ($meta->{category} eq '' || ($meta->{category} !~ /[\\\x00-\x1f\x7f]/
+                && !grep { !/\S/ || $_ eq '.' || $_ eq '..' } split('/', $meta->{category}, -1)))))
+        && (!exists $meta->{tags} || (ref $meta->{tags} eq 'ARRAY'
+            && !grep { !defined $_ || ref $_ || !/\S/ || /[\x00-\x1f\x7f]/ } @{ $meta->{tags} }))
+        && ref $args{emails} eq 'ARRAY' && ($visibility eq 'public' ? !@{ $args{emails} } : @{ $args{emails} })
+        && !grep { ref $_ || !defined $_ || $_ !~ /\A[^\s\@]+\@[^\s\@]+\.[^\s\@]+\z/ } @{ $args{emails} } ) {
+        report->status( 400 );
+        report->add_error('Invalid template path, description, category, tags or email list');
+        return undef;
+    }
+    my $answer = $self->_template_request( 'shared/save', 'post', {
+        path => $args{path}, emails => $args{emails}, visibility => $visibility,
+        meta => { map { exists $meta->{$_} ? ($_ => $meta->{$_}) : () } qw(description category tags) },
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH' && $result->{success} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template share response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_share_list {
+    my $self = shift;
+    return $self->_template_request( 'shared/list', 'get', {} );
+}
+
+sub template_public_list {
+    my $self = shift;
+    return $self->_template_request( 'public/list', 'get', {} );
+}
+
+sub template_own_list {
+    my $self = shift;
+    return $self->_template_request( 'own-list', 'get', {} );
+}
+
+sub template_identity {
+    my ( $self, %args ) = @_;
+    my $setting = exists $args{login};
+    if ( $setting && (!defined $args{login} || ref $args{login}
+        || $args{login} !~ /\A[a-zA-Z][a-zA-Z0-9_-]{2,15}\z/) ) {
+        report->status( 400 );
+        report->add_error('Invalid template login');
+        return undef;
+    }
+    my $answer = $self->_template_request(
+        $setting ? 'identity/set' : 'identity/get', $setting ? 'post' : 'get',
+        $setting ? { login => lc $args{login} } : {},
+    ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH' && defined $result->{login} && !ref $result->{login}
+        && ($result->{login} eq '' || $result->{login} =~ /\A[a-z][a-z0-9_-]{2,31}\z/)
+        && (!$setting || $result->{login} eq lc $args{login}) ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template login response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_public_vote {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{path} && !ref $args{path}
+        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+        && defined $args{owner_id} && !ref $args{owner_id} && $args{owner_id} =~ /\A[1-9][0-9]*\z/
+        && defined $args{rating} && !ref $args{rating} && $args{rating} =~ /\A[1-5]\z/ ) {
+        report->status( 400 );
+        report->add_error('Invalid template or rating');
+        return undef;
+    }
+    my $answer = $self->_template_request( 'public/vote', 'post', {
+        path => $args{path}, owner_id => $args{owner_id}, rating => $args{rating},
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH'
+        && defined $result->{rating} && !ref $result->{rating} && $result->{rating} =~ /\A[0-9]+(?:\.[0-9]+)?\z/
+        && $result->{rating} >= 1 && $result->{rating} <= 5
+        && defined $result->{rating_count} && !ref $result->{rating_count} && $result->{rating_count} =~ /\A[1-9][0-9]*\z/
+        && defined $result->{my_rating} && !ref $result->{my_rating} && $result->{my_rating} eq $args{rating} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template rating response');
+        return undef;
+    }
+    $result->{$_} = 0 + $result->{$_} for qw(rating rating_count my_rating);
+    return $answer;
+}
+
+sub template_public_unpublish {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{path} && !ref $args{path}
+        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z} ) {
+        report->status( 400 );
+        report->add_error('Invalid template path');
+        return undef;
+    }
+    my $answer = $self->_template_request( 'public/unpublish', 'post', { path => $args{path} } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH' && $result->{success} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template unpublish response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_save {
+    my ( $self, %args ) = @_;
+    unless ( _template_version_valid($args{version}) && defined $args{template} && !ref $args{template}
+        && ref $args{meta} eq 'HASH' && ref $args{settings} eq 'HASH'
+        && defined $args{meta}->{version} && !ref $args{meta}->{version} && $args{meta}->{version} eq $args{version} ) {
+        report->status( 400 );
+        report->add_error('Invalid template version, content, metadata or settings');
+        return undef;
+    }
+    my %meta = %{ $args{meta} };
+    delete @meta{qw(rating installs owner)};
+    return $self->_template_request( 'save', 'put', {
+        path => $args{path},
+        version => $args{version},
+        template => $args{template},
+        settings => $args{settings},
+        meta => \%meta,
+    } );
+}
+
+sub template_info {
+    my ( $self, %args ) = @_;
+    return undef unless _template_owner_valid($args{owner_id});
+    return $self->_template_request( 'info', 'get', {
+        path => $args{path}, defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
+    } );
+}
+
+sub template_import {
+    my ( $self, %args ) = @_;
+    unless ( _template_version_valid($args{version}) ) {
+        report->status( 400 );
+        report->add_error('Invalid template version');
+        return undef;
+    }
+    return undef unless _template_owner_valid($args{owner_id});
+    return $self->_template_request( 'import', 'get', {
+        path => $args{path}, version => $args{version},
+        defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
+    } );
+}
+
+sub template_tracking {
+    my ( $self, %args ) = @_;
+    my $mode = $args{mode} // 'read';
+    unless ( defined $args{path} && !ref $args{path}
+        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+        && defined $args{owner_id} && !ref $args{owner_id} && $args{owner_id} =~ /\A[1-9][0-9]*\z/
+        && !ref $mode && $mode =~ /\A(?:read|subscribe|initialize|download)\z/
+        && (($mode ne 'subscribe' && $mode ne 'initialize') || (defined $args{enabled} && !ref $args{enabled} && $args{enabled} =~ /\A[01]\z/)) ) {
+        report->status( 400 );
+        report->add_error('Invalid template tracking request');
+        return undef;
+    }
+    my $answer = $self->_template_request( 'tracking', $mode eq 'read' ? 'get' : 'post', {
+        path => $args{path}, owner_id => $args{owner_id}, mode => $mode,
+        $mode eq 'subscribe' || $mode eq 'initialize' ? (enabled => $args{enabled}) : (),
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH' && exists $result->{subscribed}
+        && (!defined $result->{subscribed} || (!ref $result->{subscribed} && $result->{subscribed} =~ /\A[01]\z/))
+        && exists $result->{downloads}
+        && (defined $result->{downloads} ? (!ref $result->{downloads} && $result->{downloads} =~ /\A[0-9]+\z/)
+            : ($mode eq 'read' || ($mode eq 'subscribe' && !$args{enabled})))
+        && ($mode ne 'initialize' || defined $result->{subscribed})
+        && ($mode ne 'download' || $result->{downloads} > 0)
+        && ($mode ne 'subscribe' || (defined $result->{subscribed} && $result->{subscribed} eq $args{enabled})) ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template tracking response');
+        return undef;
+    }
+    $result->{subscribed} = 0 + $result->{subscribed} if defined $result->{subscribed};
+    $result->{downloads} = 0 + $result->{downloads} if defined $result->{downloads};
+    return $answer;
+}
+
+sub _template_owner_valid {
+    my ( $owner_id ) = @_;
+    return 1 if !defined $owner_id || (!ref $owner_id && $owner_id =~ /\A[1-9][0-9]*\z/);
+    report->status( 400 );
+    report->add_error('Invalid template owner');
+    return 0;
+}
+
+sub template_delete {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{path} && !ref $args{path} && length $args{path}
+        && _template_version_valid($args{version}) ) {
+        report->status( 400 );
+        report->add_error('Invalid template path or version');
+        return undef;
+    }
+
+    my $answer = $self->_template_request( 'delete', 'post', {
+        path => $args{path}, version => $args{version},
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    unless ( ref $result eq 'HASH' && $result->{success} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template deletion response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_delete_all {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{path} && !ref $args{path}
+        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+        && defined $args{confirmed} && !ref $args{confirmed} && $args{confirmed} =~ /\A[01]\z/ ) {
+        report->status( 400 );
+        report->add_error('Invalid template path');
+        return undef;
+    }
+    my $answer = $self->_template_request( 'delete-all', 'post', { path => $args{path}, confirmed => $args{confirmed} } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    unless ( ref $result eq 'HASH' && $result->{success} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template deletion response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub _template_version_valid {
+    my ( $version ) = @_;
+    return defined $version && !ref $version && $version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/;
+}
+
 sub config {
     my $self = shift;
     return get_service('config', _id => '_shm');

@@ -78,6 +78,77 @@ sub structure {
     }
 }
 
+sub _api_meta {
+    my ( $incoming, $existing ) = @_;
+    my %meta = %$incoming;
+    for my $field ( qw(rating installs owner) ) {
+        delete $meta{$field};
+        $meta{$field} = $existing->{$field} if exists $existing->{$field};
+    }
+    return \%meta;
+}
+
+sub api_favorites {
+    my $user = get_service('user')->authenticated;
+    my $settings = $user->get_settings;
+    unless ( ref $settings eq 'HASH' ) {
+        report->status( 500 );
+        report->add_error('Invalid user settings');
+        return undef;
+    }
+    my $favorites = $settings->{template_favorites};
+    $favorites = [] unless defined $favorites;
+    unless ( ref $favorites eq 'ARRAY'
+        && !grep { !defined $_ || ref $_ || !length $_ } @$favorites ) {
+        report->status( 500 );
+        report->add_error('Invalid template favorites');
+        return undef;
+    }
+    return { favorites => $favorites };
+}
+
+sub api_set_favorite {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{id} && !ref $args{id} && length $args{id}
+        && defined $args{favorite} && !ref $args{favorite} && $args{favorite} =~ /\A[01]\z/ ) {
+        report->status( 400 );
+        report->add_error('Invalid template favorite');
+        return undef;
+    }
+    my $current = $self->api_favorites or return undef;
+    my @favorites = grep { $_ ne $args{id} } @{ $current->{favorites} };
+    push @favorites, $args{id} if $args{favorite};
+    my $user = get_service('user')->authenticated;
+    unless ( $user->set_settings({ template_favorites => \@favorites }) ) {
+        report->status( 500 );
+        report->add_error('Cannot save template favorites');
+        return undef;
+    }
+    return { favorites => \@favorites };
+}
+
+sub api_add {
+    my ( $self, %args ) = @_;
+    my $id = $args{id};
+    unless ( defined $id && !ref $id && $id =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z} ) {
+        report->status( 400 );
+        report->add_error('Invalid template path');
+        return undef;
+    }
+    $args{meta} = _api_meta( $args{meta}, {} ) if ref $args{meta} eq 'HASH';
+    return $self->SUPER::api_add( %args );
+}
+
+sub api_set {
+    my ( $self, %args ) = @_;
+    if ( ref $args{meta} eq 'HASH' ) {
+        my $current = $self->get;
+        my $existing = ref $current->{meta} eq 'HASH' ? $current->{meta} : {};
+        $args{meta} = _api_meta( $args{meta}, $existing );
+    }
+    return $self->SUPER::api_set( %args );
+}
+
 sub parse {
     my $self = shift;
     my %args = (
@@ -509,7 +580,7 @@ sub _db_add {
 
     return $self->SUPER::add(
         %args,
-        data => $args{data} || delete $args{PUTDATA},
+        data => defined $args{data} ? $args{data} : delete $args{PUTDATA},
     );
 }
 
@@ -546,7 +617,7 @@ sub _db_set {
 
     return $self->SUPER::set(
         %args,
-        data => $args{data} || delete $args{POSTDATA},
+        data => defined $args{data} ? $args{data} : delete $args{POSTDATA},
     );
 }
 
@@ -566,7 +637,7 @@ sub set {
 
     return unless write_template_to_file(
         $self->id,
-        $args{data} || $args{PUTDATA} || $args{POSTDATA},
+        defined $args{data} ? $args{data} : defined $args{PUTDATA} ? $args{PUTDATA} : $args{POSTDATA},
         $args{settings},
         $args{meta},
     );

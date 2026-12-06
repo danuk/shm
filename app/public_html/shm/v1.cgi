@@ -1526,6 +1526,35 @@ state $routes //= {
         swagger => { summary => 'Удаление шаблона' },
     },
 },
+'/admin/template-favorites' => {
+   GET => {
+       controller => 'Template',
+       method => 'api_favorites',
+       params => {},
+   },
+   POST => {
+       controller => 'Template',
+       method => 'api_set_favorite',
+       params => {
+           id => { type => 'string', required => 1, min_length => 1 },
+           favorite => { type => 'boolean', required => 1 },
+       },
+       args => { format => 'json' },
+   },
+},
+'/admin/template-execute' => {
+    POST => {
+        controller => 'Template',
+        method => 'parse_for_api',
+        params => {
+            id => { type => 'string', required => 1, min_length => 1 },
+            vars => { type => 'object', required => 1 },
+            dry_run => { type => 'boolean' },
+            user_id => { type => 'integer', min => 1 },
+        },
+        swagger => { tags => 'Шаблоны', summary => 'Выполнение шаблона с параметрами' },
+    },
+},
 '/admin/template/*' => {
     swagger => { tags => 'Шаблоны' },
     splat_to => 'id',
@@ -2387,6 +2416,159 @@ state $routes //= {
                 },
             },
         },
+    },
+},
+'/admin/cloud/template/share' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_share',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            emails => { type => 'array', required => 1 },
+            visibility => { type => 'string' },
+            meta => { type => 'object', required => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/share/list' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_share_list',
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/public/list' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_public_list',
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/own-list' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_own_list',
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/identity' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_identity',
+        params => {},
+        args => { format => 'json' },
+    },
+    POST => {
+        controller => 'Cloud',
+        method => 'template_identity',
+        params => {
+            login => { type => 'string', required => 1, min_length => 3, max_length => 32 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/public/vote' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_public_vote',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            owner_id => { type => 'integer', required => 1, min => 1 },
+            rating => { type => 'integer', required => 1, min => 1, max => 5 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/public/unpublish' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_public_unpublish',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/save' => {
+    PUT => {
+        controller => 'Cloud',
+        method => 'template_save',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+            template => { type => 'string' },
+            settings => { type => 'object', required => 1 },
+            meta => { type => 'object', required => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/info' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_info',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            owner_id => { type => 'integer', min => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/import' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_import',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+            owner_id => { type => 'integer', min => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/tracking' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_tracking',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            owner_id => { type => 'integer', required => 1, min => 1 },
+        },
+        args => { format => 'json' },
+    },
+    POST => {
+        controller => 'Cloud',
+        method => 'template_tracking',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            owner_id => { type => 'integer', required => 1, min => 1 },
+            mode => { type => 'string', required => 1 },
+            enabled => { type => 'boolean' },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/delete' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_delete',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/delete-all' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_delete_all',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            confirmed => { type => 'boolean', required => 1 },
+        },
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/user' => {
