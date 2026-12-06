@@ -32,6 +32,23 @@ sub hash_merge {
     return &{"Core::Utils::hash_merge"}( @_ );
 }
 
+sub _sha256 {
+    my $method = shift;
+    my @args = convert_template_args(@_);
+    utf8::encode($_) for grep { !ref $_ && utf8::is_utf8($_) } @args;
+    return Core::Utils->can($method)->(@args);
+}
+
+sub sha256 {
+    shift;
+    return _sha256('sha256', @_);
+}
+
+sub sha256_hex {
+    shift;
+    return _sha256('sha256_hex', @_);
+}
+
 sub convert_template_args {
     my @ret;
     for ( @_ ) {
