@@ -1,5 +1,6 @@
 use v5.14;
 use warnings;
+
 use Test::More;
 use HTTP::Response;
 use Core::Transport::Telegram;
@@ -28,7 +29,9 @@ for my $case (
         settings => { telegram => { test_bot => { status => 'member' } } },
     }, 'Local::TelegramStatus';
 
-    $transport->set_profile_status_by_error( HTTP::Response->new( $code, undef, undef, $body ) );
+    my $response = HTTP::Response->new( $code );
+    $response->content( $body );
+    $transport->set_profile_status_by_error( $response );
 
     is( $transport->{settings}->{telegram}->{test_bot}->{status}, $expected, "$code $body" );
 }

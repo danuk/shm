@@ -594,14 +594,14 @@ sub set_profile_status_by_error {
     my $response = shift;
 
     my $code = $response->code;
-    my $message = $response->decoded_content;
+    my $body = $response->decoded_content;
     my $status;
 
-    if ( $code == 403 && $message =~ /(?:bot was blocked|user is deactivated)/i ) {
+    if ( $code == 403 && $body =~ /(?:bot was blocked|user is deactivated)/i ) {
         $status = 'kicked';
     } elsif ( $code == 400 || $code == 403 ) {
-        my $error = $message =~ /\A\s*\{/ ? decode_json( $message ) : undef;
-        my $description = ref $error eq 'HASH' ? ( $error->{description} // '' ) : $message;
+        my $error = $body =~ /\A\s*\{/ ? decode_json( $body ) : undef;
+        my $description = ref $error eq 'HASH' ? ( $error->{description} // '' ) : $body;
 
         if ( $description =~ /\A\s*(?:(?:Bad Request|Forbidden):\s*)?USER_IS_BLOCKED\s*\z/i ) {
             $status = 'kicked';
