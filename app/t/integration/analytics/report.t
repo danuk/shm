@@ -202,6 +202,30 @@ subtest 'Renewal can cross the period boundary and counts each service once' => 
     is( $renewal->{renewal_rate}, 66.67, 'numerator and denominator use the same unit' );
 };
 
+subtest 'Original analytics cache keys are reused and can be cleared' => sub {
+    my $cache = $analytics->cache;
+    my $report_key = 'analytics_full_report_-1';
+    my $revenue_key = 'analytics_revenue_months_-1';
+    my $payments_key = 'analytics_payments_-1';
+    my $old_revenue = { total_revenue => 230, payments_count => 1, avg_payment => 230 };
+
+    $cache->set_json( $revenue_key, $old_revenue );
+    is( $analytics->revenue( months => -1 )->{paying_users}, 1,
+        'revenue without the new count is refreshed under the original key' );
+
+    $cache->set_json( $report_key, { revenue => $old_revenue, overview => { active_paying_users => 3 } } );
+    $cache->set_json( $revenue_key, $old_revenue );
+    $cache->set_json( $payments_key, { by_paysystem => [] } );
+    my $report = $analytics->api_report( months => -1 );
+    is( $report->{overview}{active_paying_users}, 1, 'old full report is refreshed on a regular request' );
+    ok( @{ $report->{payment_metrics}{by_paysystem} }, 'old sections are refreshed along with the report' );
+    is_deeply( $cache->get_json( $report_key ), $report, 'snapshot is written under its original key' );
+    is_deeply( $analytics->api_report( months => -1 ), $report, 'next request uses the refreshed snapshot' );
+
+    $analytics->clear_cache;
+    is( $cache->get( $_ ), undef, "cleared $_" ) for ($report_key, $revenue_key, $payments_key);
+};
+
 $dbh->rollback;
 $dbh->disconnect;
 done_testing;

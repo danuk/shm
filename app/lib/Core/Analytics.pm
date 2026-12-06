@@ -61,12 +61,12 @@ sub revenue {
     );
 
     my $cache_key = defined $args{months}
-        ? "analytics_v2_revenue_months_$args{months}"
-        : sprintf('analytics_v2_revenue_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
+        ? "analytics_revenue_months_$args{months}"
+        : sprintf('analytics_revenue_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
-            return $cached;
+            return $cached if ref($cached) eq 'HASH' && exists $cached->{paying_users};
         }
     }
 
@@ -102,7 +102,7 @@ sub revenue_by_month {
         @_,
     );
 
-    my $cache_key = sprintf('analytics_v2_revenue_by_month_%d', $args{months});
+    my $cache_key = sprintf('analytics_revenue_by_month_%d', $args{months});
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -139,13 +139,12 @@ sub revenue_by_day {
         @_,
     );
 
+    # Календарный месяц кешируется в общем отчёте, отдельно от рядов по числу дней.
     my $cache_key = $args{current_month}
-        ? 'analytics_v2_revenue_by_day_current_month'
-        : defined $args{months}
-            ? "analytics_v2_revenue_by_day_months_$args{months}"
-            : sprintf('analytics_v2_revenue_by_day_%d', $args{days});
+        ? 'analytics_revenue_by_day_current_month'
+        : !defined $args{months} ? sprintf('analytics_revenue_by_day_%d', $args{days}) : undef;
 
-    unless ($args{no_cache}) {
+    if ($cache_key && !$args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
@@ -175,7 +174,7 @@ sub revenue_by_day {
         $row->{count} = int($row->{count} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 1800);
+    $self->cache->set_json($cache_key, $rows, 1800) if $cache_key;
     return $rows;
 }
 
@@ -189,7 +188,7 @@ sub revenue_by_week {
     );
 
     $args{months} = int($args{months} // 3);
-    my $cache_key = sprintf('analytics_v2_revenue_by_week_%d', $args{months});
+    my $cache_key = sprintf('analytics_revenue_by_week_%d', $args{months});
 
     if ($args{no_cache}) {
         $self->cache->delete($cache_key);
@@ -236,8 +235,8 @@ sub service_profitability {
     );
 
     my $cache_key = defined $args{months}
-        ? "analytics_v2_service_profit_months_$args{months}"
-        : sprintf('analytics_v2_service_profit_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
+        ? "analytics_service_profit_months_$args{months}"
+        : sprintf('analytics_service_profit_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -452,7 +451,7 @@ sub renewal_metrics {
         @_,
     );
 
-    my $cache_key = sprintf('analytics_v2_renewal_%d', $args{months});
+    my $cache_key = sprintf('analytics_renewal_%d', $args{months});
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -513,7 +512,7 @@ sub churn_analysis {
         @_,
     );
 
-    my $cache_key = sprintf('analytics_v2_churn_%d', $args{months});
+    my $cache_key = sprintf('analytics_churn_%d', $args{months});
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -582,7 +581,7 @@ sub payment_metrics {
         @_,
     );
 
-    my $cache_key = sprintf('analytics_v2_payments_%d', $args{months});
+    my $cache_key = sprintf('analytics_payments_%d', $args{months});
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -636,7 +635,7 @@ sub billing_efficiency {
         @_,
     );
 
-    my $cache_key = 'analytics_v2_billing_efficiency';
+    my $cache_key = 'analytics_billing_efficiency';
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -814,7 +813,7 @@ sub charges_volume {
         @_,
     );
 
-    my $cache_key = sprintf('analytics_v2_charges_%d', $args{months});
+    my $cache_key = sprintf('analytics_charges_%d', $args{months});
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -897,13 +896,12 @@ sub charges_by_day {
         @_,
     );
 
+    # Календарный месяц кешируется в общем отчёте, отдельно от рядов по числу дней.
     my $cache_key = $args{current_month}
-        ? 'analytics_v2_charges_by_day_current_month'
-        : defined $args{months}
-            ? "analytics_v2_charges_by_day_months_$args{months}"
-            : sprintf('analytics_v2_charges_by_day_%d', $args{days});
+        ? 'analytics_charges_by_day_current_month'
+        : !defined $args{months} ? sprintf('analytics_charges_by_day_%d', $args{days}) : undef;
 
-    unless ($args{no_cache}) {
+    if ($cache_key && !$args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
@@ -937,7 +935,7 @@ sub charges_by_day {
         $row->{transactions} = int($row->{transactions} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 1800);
+    $self->cache->set_json($cache_key, $rows, 1800) if $cache_key;
     return $rows;
 }
 
@@ -951,7 +949,7 @@ sub charges_by_week {
     );
 
     $args{months} = int($args{months} // 3);
-    my $cache_key = sprintf('analytics_v2_charges_by_week_%d', $args{months});
+    my $cache_key = sprintf('analytics_charges_by_week_%d', $args{months});
 
     if ($args{no_cache}) {
         $self->cache->delete($cache_key);
@@ -1003,8 +1001,8 @@ sub bonus_metrics {
     );
 
     my $cache_key = defined $args{months}
-        ? "analytics_v2_bonus_metrics_months_$args{months}"
-        : sprintf('analytics_v2_bonus_metrics_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
+        ? "analytics_bonus_metrics_months_$args{months}"
+        : sprintf('analytics_bonus_metrics_%s_%s', $args{start_date} // 'all', $args{end_date} // 'now');
 
     unless ($args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
@@ -1092,15 +1090,17 @@ sub api_report {
     # Приводим months к числу для корректного сравнения
     $args{months} = int($args{months} // 6);
 
-    my $cache_key = sprintf('analytics_v2_full_report_%d', $args{months});
+    my $cache_key = sprintf('analytics_full_report_%d', $args{months});
 
     if ($args{no_cache}) {
         # Удаляем кеш при явном запросе без кеша
         $self->cache->delete($cache_key);
-    } else {
-        if (my $cached = $self->cache->get_json($cache_key)) {
-            return $cached;
-        }
+    } elsif (my $cached = $self->cache->get_json($cache_key)) {
+        my $revenue = $cached->{revenue};
+        return $cached if ref($revenue) eq 'HASH' && exists $revenue->{paying_users};
+
+        # Отчёт со старой формулой хранился под тем же ключом.
+        $args{no_cache} = 1;
     }
 
     my $period = $args{months};
@@ -1240,42 +1240,39 @@ sub clear_cache {
         analytics_overview
         analytics_ltv
         analytics_receivables
-        analytics_v2_billing_efficiency
+        analytics_billing_efficiency
     );
 
     # Ключи с периодами (месяцы)
     for my $months (-1, 0, 1, 3, 6, 12, 24, 120) {
-        push @cache_keys, "analytics_v2_full_report_$months";
-        push @cache_keys, "analytics_v2_revenue_months_$months";
-        push @cache_keys, "analytics_v2_service_profit_months_$months";
-        push @cache_keys, "analytics_v2_revenue_by_month_$months";
-        push @cache_keys, "analytics_v2_revenue_by_week_$months";
-        push @cache_keys, "analytics_v2_charges_by_week_$months";
+        push @cache_keys, "analytics_full_report_$months";
+        push @cache_keys, "analytics_revenue_months_$months";
+        push @cache_keys, "analytics_service_profit_months_$months";
+        push @cache_keys, "analytics_revenue_by_month_$months";
+        push @cache_keys, "analytics_revenue_by_week_$months";
+        push @cache_keys, "analytics_charges_by_week_$months";
         push @cache_keys, "analytics_charges_volume_$months";
-        push @cache_keys, "analytics_v2_charges_$months";
+        push @cache_keys, "analytics_charges_$months";
         push @cache_keys, "analytics_payment_metrics_$months";
-        push @cache_keys, "analytics_v2_payments_$months";
-        push @cache_keys, "analytics_v2_churn_$months";
-        push @cache_keys, "analytics_v2_renewal_$months";
-        push @cache_keys, "analytics_v2_bonus_metrics_months_$months";
+        push @cache_keys, "analytics_payments_$months";
+        push @cache_keys, "analytics_churn_$months";
+        push @cache_keys, "analytics_renewal_$months";
+        push @cache_keys, "analytics_bonus_metrics_months_$months";
     }
 
     # Ключи с днями
     for my $days (30, 35, 60) {
-        push @cache_keys, "analytics_v2_revenue_by_day_$days";
-        push @cache_keys, "analytics_v2_charges_by_day_$days";
+        push @cache_keys, "analytics_revenue_by_day_$days";
+        push @cache_keys, "analytics_charges_by_day_$days";
     }
 
-    push @cache_keys, 'analytics_v2_revenue_by_day_months_1';
-    push @cache_keys, 'analytics_v2_charges_by_day_months_1';
-
     # Ключи для текущего месяца
-    push @cache_keys, 'analytics_v2_revenue_by_day_current_month';
-    push @cache_keys, 'analytics_v2_charges_by_day_current_month';
+    push @cache_keys, 'analytics_revenue_by_day_current_month';
+    push @cache_keys, 'analytics_charges_by_day_current_month';
 
     # Ключи с датами (общие/устаревшие)
-    push @cache_keys, 'analytics_v2_revenue_all_now';
-    push @cache_keys, 'analytics_v2_service_profit_all_now';
+    push @cache_keys, 'analytics_revenue_all_now';
+    push @cache_keys, 'analytics_service_profit_all_now';
     push @cache_keys, 'analytics_top_clients_10';
     push @cache_keys, 'analytics_top_clients_20';
     push @cache_keys, 'analytics_popular_services_10';
