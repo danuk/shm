@@ -30,6 +30,52 @@ subtest '/system/locations - requires auth' => sub {
     is( $json->{status}, 401, 'unauthenticated request is rejected' );
 };
 
+subtest '/admin/cloud/template/public/list - registered and protected' => sub {
+    my $json = api_get('admin/cloud/template/public/list');
+    is( $json->{status}, 401, 'registered route rejects unauthenticated request' );
+};
+
+subtest '/admin/template-favorites - registered and protected' => sub {
+    my $json = api_get('admin/template-favorites');
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/public/unpublish - registered and protected' => sub {
+    my $json = decode_json( qx(
+        curl -s -H "Content-Type: application/json" -X POST -d '{"path":"test"}' "http://api/shm/v1/admin/cloud/template/public/unpublish"
+    ) );
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/public/vote - registered and protected' => sub {
+    my $json = decode_json( qx(
+        curl -s -H "Content-Type: application/json" -X POST -d '{"path":"test","owner_id":2,"rating":5}' "http://api/shm/v1/admin/cloud/template/public/vote"
+    ) );
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/identity - registered and protected' => sub {
+    my $json = api_get('admin/cloud/template/identity');
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/own-list - registered and protected' => sub {
+    my $json = api_get('admin/cloud/template/own-list');
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/tracking - registered and protected' => sub {
+    my $json = api_get('admin/cloud/template/tracking?path=test&owner_id=2');
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
+subtest '/admin/cloud/template/delete-all - registered and protected' => sub {
+    my $json = decode_json( qx(
+        curl -s -H "Content-Type: application/json" -X POST -d '{"path":"test","confirmed":true}' "http://api/shm/v1/admin/cloud/template/delete-all"
+    ) );
+    is( $json->{status}, 401, 'unauthenticated request is rejected' );
+};
+
 subtest '/user/email/verify-link - public route is registered' => sub {
     my $json = decode_json( qx(
         curl -s -H "Content-Type: application/json" -X POST -d '{}' "http://api/shm/v1/user/email/verify-link"

@@ -252,6 +252,7 @@ sub get_uri_args {
         delete local $ENV{REQUEST_METHOD};
         my $q = CGI->new( $ENV{QUERY_STRING} );
         %in = $q->Vars;
+        utf8::decode( $in{ $_ } ) for keys %in;
     }
     return wantarray ? %in : \%in;
 }
