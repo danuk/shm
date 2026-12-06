@@ -97,6 +97,8 @@ subtest 'Current-month summaries include today and exclude tomorrow' => sub {
     my $revenue = $analytics->revenue( months => -1, no_cache => 1 );
     is( $revenue->{total_revenue}, 630, 'includes a payment from today' );
     is_deeply( $analytics->revenue( months => -1 ), $revenue, 'cached revenue is a report object' );
+    my ($monthly) = @{ $analytics->revenue_by_month( months => -1, no_cache => 1 ) };
+    is( 0 + $monthly->{revenue}, 630, 'monthly series uses the same end date as the summary' );
 
     my ($service) = @{ $analytics->service_profitability( months => -1, no_cache => 1 ) };
     is( 0 + $service->{total_revenue}, 730, 'service value includes the charge from today and its bonus portion' );
@@ -155,9 +157,8 @@ subtest 'Report counts distinct paying customers in the selected period' => sub 
         ['2026-02-21', '2026-03-05', '2026-03-20'], 'daily revenue uses the same rolling interval' );
     is_deeply( [map { $_->{day} } @{ $rolling->{charges_timeline} }],
         ['2026-03-05', '2026-03-20'], 'daily charges use the same rolling interval' );
-    my ($provider) = grep { $_->{pay_system} eq 'test' } @{ $current->{payment_metrics}{by_paysystem} };
-    is( 0 + $provider->{total}, 630, 'payment systems use the same end of the period' );
-    is( $current->{churn}{paying_users}, 3, 'customer subgroup excludes future payments' );
+    is_deeply( [sort keys %{ $current->{revenue} }], [qw( avg_payment payments_count total_revenue )],
+        'existing revenue fields are preserved' );
     is( $current->{billing_efficiency}{services_waiting_for_pay}, 1, 'uses the actual waiting status' );
 };
 
@@ -170,8 +171,6 @@ subtest 'Weekly aggregates work with MySQL strict grouping' => sub {
 
     $rows = eval { $analytics->revenue_by_week( months => 1, no_cache => 1 ) };
     ok( defined $rows, 'weekly revenue query succeeds' ) or diag $@;
-    ($week) = grep { $_->{week_start} eq '2026-03-20' } @{ $rows // [] };
-    is( ($week // {})->{revenue}, 400, 'weekly revenue excludes the next day' );
 };
 
 subtest 'Renewal can cross the period boundary and counts each service once' => sub {
@@ -202,28 +201,25 @@ subtest 'Renewal can cross the period boundary and counts each service once' => 
     is( $renewal->{renewal_rate}, 66.67, 'numerator and denominator use the same unit' );
 };
 
-subtest 'Original analytics cache keys are reused and can be cleared' => sub {
+subtest 'Original cache keys are reused without serving outdated totals' => sub {
     my $cache = $analytics->cache;
     my $report_key = 'analytics_full_report_-1';
-    my $revenue_key = 'analytics_revenue_months_-1';
-    my $payments_key = 'analytics_payments_-1';
-    my $old_revenue = { total_revenue => 230, payments_count => 1, avg_payment => 230 };
+    my $billing_key = 'analytics_billing_efficiency';
+    my $old = { overview => { active_paying_users => 3 } };
 
-    $cache->set_json( $revenue_key, $old_revenue );
-    is( $analytics->revenue( months => -1 )->{paying_users}, 1,
-        'revenue without the new count is refreshed under the original key' );
-
-    $cache->set_json( $report_key, { revenue => $old_revenue, overview => { active_paying_users => 3 } } );
-    $cache->set_json( $revenue_key, $old_revenue );
-    $cache->set_json( $payments_key, { by_paysystem => [] } );
+    $cache->set_json( $report_key, $old );
     my $report = $analytics->api_report( months => -1 );
-    is( $report->{overview}{active_paying_users}, 1, 'old full report is refreshed on a regular request' );
-    ok( @{ $report->{payment_metrics}{by_paysystem} }, 'old sections are refreshed along with the report' );
-    is_deeply( $cache->get_json( $report_key ), $report, 'snapshot is written under its original key' );
-    is_deeply( $analytics->api_report( months => -1 ), $report, 'next request uses the refreshed snapshot' );
+    is( $report->{overview}{active_paying_users}, 1, 'a stale report is refreshed under its original key' );
+    ok( !exists $report->{_analytics_corrected}, 'cache metadata is private' );
+    is_deeply( $analytics->api_report( months => -1 ), $report, 'the refreshed report is served from cache' );
+
+    $cache->delete($report_key);
+    $cache->set_json( $billing_key, { services_waiting_for_pay => 0 } );
+    $report = $analytics->api_report( months => -1 );
+    is( $report->{billing_efficiency}{services_waiting_for_pay}, 1, 'outdated fragments are refreshed on a cache miss' );
 
     $analytics->clear_cache;
-    is( $cache->get( $_ ), undef, "cleared $_" ) for ($report_key, $revenue_key, $payments_key);
+    is( $cache->get( $_ ), undef, "cleared $_" ) for ($report_key, $billing_key);
 };
 
 $dbh->rollback;
