@@ -1526,6 +1526,19 @@ state $routes //= {
         swagger => { summary => 'Удаление шаблона' },
     },
 },
+'/admin/template-execute' => {
+    POST => {
+        controller => 'Template',
+        method => 'parse_for_api',
+        params => {
+            id => { type => 'string', required => 1, min_length => 1 },
+            vars => { type => 'object', required => 1 },
+            dry_run => { type => 'boolean' },
+            user_id => { type => 'integer', min => 1 },
+        },
+        swagger => { tags => 'Шаблоны', summary => 'Выполнение шаблона с параметрами' },
+    },
+},
 '/admin/template/*' => {
     swagger => { tags => 'Шаблоны' },
     splat_to => 'id',
@@ -2387,6 +2400,62 @@ state $routes //= {
                 },
             },
         },
+    },
+},
+'/admin/cloud/template/share' => {
+    PUT => {
+        controller => 'Cloud',
+        method => 'template_share',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+            emails => { type => 'array', required => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/save' => {
+    PUT => {
+        controller => 'Cloud',
+        method => 'template_save',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+            template => { type => 'string' },
+            settings => { type => 'object', required => 1 },
+            meta => { type => 'object', required => 1 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/info' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_info',
+        params => { path => { type => 'string', required => 1, min_length => 1 } },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/import' => {
+    GET => {
+        controller => 'Cloud',
+        method => 'template_import',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+        },
+        args => { format => 'json' },
+    },
+},
+'/admin/cloud/template/delete' => {
+    POST => {
+        controller => 'Cloud',
+        method => 'template_delete',
+        params => {
+            path => { type => 'string', required => 1, min_length => 1 },
+            version => { type => 'string', required => 1, min_length => 5 },
+        },
+        args => { format => 'json' },
     },
 },
 '/admin/cloud/user' => {

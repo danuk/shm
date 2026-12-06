@@ -86,6 +86,123 @@ sub cloud_request {
     return $response;
 }
 
+sub _template_request {
+    my ( $self, $action, $method, $content ) = @_;
+    my $auth = $self->get_auth_header;
+    unless ( $auth ) {
+        report->status( 400 );
+        report->add_error('Cloud authentication required');
+        return undef;
+    }
+
+    my $headers = $self->cloud_headers;
+    $headers->{Authorization} = $auth;
+    my $response = $self->http(
+        url => CLOUD_URL . "/cloud/template/$action",
+        method => $method,
+        headers => $headers,
+        content => $content,
+    );
+    unless ( $response ) {
+        report->status( 502 );
+        report->add_error('Cloud service unavailable');
+        return undef;
+    }
+    unless ( $response->is_success ) {
+        my $answer = $response->json_content;
+        my $error = ref $answer eq 'HASH' ? $answer->{error} : undef;
+        my $status = $response->code;
+        $status = 400 if $status == 401 || $status == 403;
+        report->status( $status );
+        report->add_error( $error || $response->decoded_content || 'Cloud request failed' );
+        return undef;
+    }
+    my $answer = $response->json_content;
+    unless ( ref $answer ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub template_share {
+    my ( $self, %args ) = @_;
+    unless ( _template_version_valid($args{version}) && ref $args{emails} eq 'ARRAY'
+        && !grep { ref $_ || !defined $_ || $_ !~ /\A[^\s\@]+\@[^\s\@]+\.[^\s\@]+\z/ } @{ $args{emails} } ) {
+        report->status( 400 );
+        report->add_error('Invalid template version or email list');
+        return undef;
+    }
+    return $self->_template_request( 'share', 'put', {
+        map { $_ => $args{$_} } qw(path version emails)
+    } );
+}
+
+sub template_save {
+    my ( $self, %args ) = @_;
+    unless ( _template_version_valid($args{version}) && defined $args{template} && !ref $args{template}
+        && ref $args{meta} eq 'HASH' && ref $args{settings} eq 'HASH'
+        && defined $args{meta}->{version} && !ref $args{meta}->{version} && $args{meta}->{version} eq $args{version} ) {
+        report->status( 400 );
+        report->add_error('Invalid template version, content, metadata or settings');
+        return undef;
+    }
+    my %meta = %{ $args{meta} };
+    delete @meta{qw(rating installs owner)};
+    return $self->_template_request( 'save', 'put', {
+        path => $args{path},
+        version => $args{version},
+        template => $args{template},
+        settings => $args{settings},
+        meta => \%meta,
+    } );
+}
+
+sub template_info {
+    my ( $self, %args ) = @_;
+    return $self->_template_request( 'info', 'get', { path => $args{path} } );
+}
+
+sub template_import {
+    my ( $self, %args ) = @_;
+    unless ( _template_version_valid($args{version}) ) {
+        report->status( 400 );
+        report->add_error('Invalid template version');
+        return undef;
+    }
+    return $self->_template_request( 'import', 'get', {
+        path => $args{path}, version => $args{version},
+    } );
+}
+
+sub template_delete {
+    my ( $self, %args ) = @_;
+    unless ( defined $args{path} && !ref $args{path} && length $args{path}
+        && _template_version_valid($args{version}) ) {
+        report->status( 400 );
+        report->add_error('Invalid template path or version');
+        return undef;
+    }
+
+    my $answer = $self->_template_request( 'delete', 'post', {
+        path => $args{path}, version => $args{version},
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    unless ( ref $result eq 'HASH' && $result->{success} ) {
+        report->status( 502 );
+        report->add_error('Invalid cloud template deletion response');
+        return undef;
+    }
+    return $answer;
+}
+
+sub _template_version_valid {
+    my ( $version ) = @_;
+    return defined $version && !ref $version && $version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/;
+}
+
 sub config {
     my $self = shift;
     return get_service('config', _id => '_shm');
