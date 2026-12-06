@@ -222,6 +222,73 @@ subtest 'Original cache keys are reused without serving outdated totals' => sub 
     is( $cache->get( $_ ), undef, "cleared $_" ) for ($report_key, $billing_key);
 };
 
+subtest 'Client and partner rankings follow the selected period' => sub {
+    $dbh->do(q{
+        INSERT INTO users (user_id, login, balance, credit, bonus, partner_id, created)
+        VALUES (1001, 'partner-a', 0, 0, 300, NULL, '2026-02-01'),
+               (1002, 'partner-b', 0, 0, 700, NULL, '2026-02-01'),
+               (1101, 'client-a', 50, 0, 0, 1001, '2026-02-01'),
+               (1102, 'client-b', 60, 0, 0, 1002, '2026-02-01'),
+               (1103, 'client-previous-month', 0, 0, 0, 1001, '2026-02-01')
+    });
+    $dbh->do(q{
+        INSERT INTO pays_history (user_id, date, pay_system_id, money)
+        VALUES (1101, '2026-02-21 12:00:00', 'test', 900),
+               (1101, '2026-03-19 12:00:00', 'test', 100),
+               (1102, '2026-03-19 12:00:00', 'test', 200),
+               (1103, '2026-02-25 12:00:00', 'test', 40),
+               (1102, '2026-03-21 00:00:00', 'test', 5000)
+    });
+    $dbh->do(q{
+        INSERT INTO withdraw_history
+            (user_id, user_service_id, service_id, withdraw_date, total)
+        VALUES (1101, 1101, 10, '2026-02-21 12:00:00', 300),
+               (1101, 1101, 10, '2026-03-19 12:00:00', 60)
+    });
+    $dbh->do(q{
+        INSERT INTO user_services (user_service_id, user_id, service_id, status, status_before)
+        VALUES (1101, 1101, 10, 'ACTIVE', 'ACTIVE')
+    });
+    $dbh->do(q{
+        INSERT INTO bonus_history (user_id, date, bonus, comment)
+        VALUES (1001, '2026-02-21 12:00:00', 90, JSON_OBJECT('from_user_id', 1101)),
+               (1001, '2026-03-19 12:00:00', 10, JSON_OBJECT('from_user_id', 1101)),
+               (1002, '2026-03-19 12:00:00', 20, JSON_OBJECT('from_user_id', 1102)),
+               (1002, '2026-03-21 00:00:00', 500, JSON_OBJECT('from_user_id', 1102))
+    });
+
+    my $current = $analytics->api_report( months => -1, no_cache => 1 );
+    my $rolling = $analytics->api_report( months => 1 );
+    is_deeply( [map { [$_->{user_id}, 0 + $_->{total_payments}] } @{ $current->{top_clients} }],
+        [[1102, 200], [1101, 100]], 'current-month clients are ranked by payments in March' );
+    is_deeply( [map { [$_->{user_id}, 0 + $_->{total_payments}] } @{ $rolling->{top_clients} }],
+        [[1101, 1000], [1102, 200], [1103, 40]], 'rolling month includes part of February' );
+
+    my ($client) = grep { $_->{user_id} == 1101 } @{ $current->{top_clients} };
+    is_deeply( [map { 0 + $client->{$_} } qw(payments_count total_spent balance active_services)],
+        [1, 60, 50, 1], 'client transactions follow the period and current state is preserved' );
+
+    is_deeply( [map { [$_->{user_id}, $_->{total_earned_bonuses}] } @{ $current->{top_partners} }],
+        [[1002, 20], [1001, 10]], 'current-month partners are ranked by bonuses earned in March' );
+    is_deeply( [map { [$_->{user_id}, $_->{total_earned_bonuses}] } @{ $rolling->{top_partners} }],
+        [[1001, 100], [1002, 20]], 'rolling month includes February bonuses' );
+
+    my ($partner) = grep { $_->{user_id} == 1001 } @{ $current->{top_partners} };
+    is_deeply( [map { 0 + $partner->{$_} } qw(earnings_count paying_referrals referrals_revenue current_bonus referrals_count)],
+        [1, 1, 100, 300, 2], 'partner transactions follow the period and the referral network stays intact' );
+
+    is_deeply( $analytics->api_report( months => -1 )->{top_clients}, $current->{top_clients},
+        'switching periods preserves the cached client ranking' );
+    is_deeply( $analytics->api_report( months => -1 )->{top_partners}, $current->{top_partners},
+        'switching periods preserves the cached partner ranking' );
+
+    $analytics->cache->set_json( 'analytics_full_report_-1', {
+        %$current, _analytics_corrected => 1, top_clients => [], top_partners => [],
+    } );
+    is_deeply( $analytics->api_report( months => -1 )->{top_clients}, $current->{top_clients},
+        'an older cached report is rebuilt with the period rankings' );
+};
+
 $dbh->rollback;
 $dbh->disconnect;
 done_testing;

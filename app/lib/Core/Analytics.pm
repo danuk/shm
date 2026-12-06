@@ -7,6 +7,8 @@ use Core::Base;
 use Core::Const;
 use Core::Utils qw(now decode_json round);
 
+use constant ANALYTICS_CACHE_VERSION => 2;
+
 sub table { return 'users' };
 
 sub structure {
@@ -377,14 +379,20 @@ sub top_clients {
         @_,
     );
 
+    my $months = $args{months} // 0;
+    my $period_top = $months == -1 || $months > 0;
+    # Топ за период кешируется в общем отчёте.
     my $cache_key = sprintf('analytics_top_clients_%d', $args{limit});
 
-    unless ($args{no_cache}) {
+    unless ($period_top || $args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
     }
 
+    my ($where_payment, @payment_params) = _period_filter('date', $months);
+    my ($where_charge, @charge_params) = _period_filter('withdraw_date', $months);
+    my $require_payment = $period_top ? 'AND p.user_id IS NOT NULL' : '';
     my $rows = $self->dbh->selectall_arrayref("
         SELECT
             u.user_id,
@@ -401,12 +409,12 @@ sub top_clients {
         FROM users u
         LEFT JOIN (
             SELECT user_id, SUM(money) as total_payments, COUNT(*) as payments_count
-            FROM pays_history WHERE money > 0 AND pay_system_id != 'manual'
+            FROM pays_history WHERE money > 0 AND pay_system_id != 'manual' AND $where_payment
             GROUP BY user_id
         ) p ON u.user_id = p.user_id
         LEFT JOIN (
             SELECT user_id, SUM(total) as total_spent, COUNT(DISTINCT service_id) as services_count
-            FROM withdraw_history WHERE withdraw_date IS NOT NULL
+            FROM withdraw_history WHERE withdraw_date IS NOT NULL AND $where_charge
             GROUP BY user_id
         ) w ON u.user_id = w.user_id
         LEFT JOIN (
@@ -414,12 +422,12 @@ sub top_clients {
             FROM user_services WHERE status = 'ACTIVE'
             GROUP BY user_id
         ) active_us ON u.user_id = active_us.user_id
-        WHERE u.block = 0
+        WHERE u.block = 0 $require_payment
         ORDER BY total_payments DESC
         LIMIT ?
-    ", {Slice => {}}, $args{limit});
+    ", {Slice => {}}, @payment_params, @charge_params, $args{limit});
 
-    $self->cache->set_json($cache_key, $rows, 3600);
+    $self->cache->set_json($cache_key, $rows, 3600) unless $period_top;
     return $rows;
 }
 
@@ -432,14 +440,19 @@ sub top_partners {
         @_,
     );
 
+    my $months = $args{months} // 0;
+    my $period_top = $months == -1 || $months > 0;
+    # Топ за период кешируется в общем отчёте.
     my $cache_key = sprintf('analytics_top_partners_%d', $args{limit});
 
-    unless ($args{no_cache}) {
+    unless ($period_top || $args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
     }
 
+    my ($where_bonus, @bonus_params) = _period_filter('date', $months);
+    my $require_bonus = $period_top ? 'AND b.earnings_count > 0' : '';
     my $rows = $self->dbh->selectall_arrayref("
         SELECT
             u.user_id,
@@ -469,14 +482,16 @@ sub top_partners {
                 SUM(CASE WHEN bonus > 0 AND JSON_EXTRACT(comment, '\$.from_user_id') IS NOT NULL THEN bonus ELSE 0 END) as total_earned,
                 COUNT(CASE WHEN bonus > 0 AND JSON_EXTRACT(comment, '\$.from_user_id') IS NOT NULL THEN 1 END) as earnings_count
             FROM bonus_history
+            WHERE $where_bonus
             GROUP BY user_id
         ) b ON u.user_id = b.user_id
-        WHERE u.block = 0
+        WHERE u.block = 0 $require_bonus
         ORDER BY total_earned_bonuses DESC, referrals_count DESC
         LIMIT ?
-    ", {Slice => {}}, $args{limit});
+    ", {Slice => {}}, @bonus_params, $args{limit});
 
     # Дополняем информацией о платящих рефералах
+    my ($where_payment, @payment_params) = _period_filter('p.date', $months);
     for my $row (@$rows) {
         my ($paying, $revenue) = $self->dbh->selectrow_array("
             SELECT
@@ -484,8 +499,8 @@ sub top_partners {
                 IFNULL(SUM(p.money), 0) as referrals_revenue
             FROM pays_history p
             INNER JOIN users u ON p.user_id = u.user_id
-            WHERE u.partner_id = ? AND p.money > 0
-        ", undef, $row->{user_id});
+            WHERE u.partner_id = ? AND p.money > 0 AND $where_payment
+        ", undef, $row->{user_id}, @payment_params);
 
         $row->{paying_referrals} = $paying || 0;
         $row->{referrals_revenue} = round($revenue || 0);
@@ -493,7 +508,7 @@ sub top_partners {
         $row->{current_bonus} = round($row->{current_bonus} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 3600);
+    $self->cache->set_json($cache_key, $rows, 3600) unless $period_top;
     return $rows;
 }
 
@@ -1381,7 +1396,7 @@ sub api_report {
         $self->cache->delete($cache_key);
     } else {
         if (my $cached = $self->cache->get_json($cache_key)) {
-            return $cached if delete $cached->{_analytics_corrected};
+            return $cached if (delete $cached->{_analytics_corrected} // 0) == ANALYTICS_CACHE_VERSION;
         }
     }
 
@@ -1437,8 +1452,8 @@ sub api_report {
         popular_services => $self->popular_services(limit => 10, no_cache => $args{no_cache}),
 
         # Клиенты
-        top_clients => $self->top_clients(limit => 10, no_cache => $args{no_cache}),
-        top_partners => $self->top_partners(limit => 10, no_cache => $args{no_cache}),
+        top_clients => $self->top_clients(months => $period, limit => 10, no_cache => $args{no_cache}),
+        top_partners => $self->top_partners(months => $period, limit => 10, no_cache => $args{no_cache}),
         churn => $self->churn_analysis(months => $period, no_cache => $args{no_cache}),
 
         # Операционка
@@ -1458,7 +1473,7 @@ sub api_report {
         bonus_metrics => $self->bonus_metrics(months => $args{months}, no_cache => 1),
     };
 
-    $self->cache->set_json($cache_key, { %$report, _analytics_corrected => 1 }, 3600);
+    $self->cache->set_json($cache_key, { %$report, _analytics_corrected => ANALYTICS_CACHE_VERSION }, 3600);
     return $report;
 }
 
