@@ -334,6 +334,7 @@ CREATE TABLE IF NOT EXISTS `templates` (
   `id` char(32) NOT NULL,
   `data` MEDIUMTEXT DEFAULT NULL, -- Up to 16 Mb
   `settings` json DEFAULT NULL,
+  `meta` json DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

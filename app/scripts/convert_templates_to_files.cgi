@@ -37,7 +37,7 @@ $self->convert_sql_structure_data( $res );
 
 for ( values %{$res} ) {
     say "Save file: $_->{id}";
-    write_template_to_file( $_->{id}, $_->{data}, $_->{settings} );
+    write_template_to_file( $_->{id}, $_->{data}, $_->{settings}, $_->{meta} );
 }
 
 say;
@@ -49,11 +49,17 @@ sub write_template_to_file {
     my $file = shift;
     my $data = shift;
     my $settings = shift;
+    my $meta = shift;
     write_file( "$dir/$file.tpl", $data );
 
     if ( $settings ) {
         my $json = encode_json( $settings, pretty => 1 );
         write_file( "$dir/$file.tpls", $json );
+    }
+
+    if ( $meta ) {
+        my $json = encode_json( $meta, pretty => 1 );
+        write_file( "$dir/$file.tplm", $json );
     }
 }
 

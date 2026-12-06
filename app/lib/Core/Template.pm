@@ -74,6 +74,7 @@ sub structure {
             title => 'шаблон',
         },
         settings => { type => 'json', value => {} },
+        meta => { type => 'json', value => {} },
     }
 }
 
@@ -380,11 +381,24 @@ sub read_settings_from_file {
     return $data;
 }
 
+sub read_meta_from_file {
+    my $file = sprintf("%s/%s.tplm", $dir, shift );
+    my $data = read_file( $file );
+    if ( ref $data ) {
+        report->error( $file, $data->{error} ) if -f $file;
+        return;
+    }
+
+    utf8::decode( $data );
+    return $data;
+}
+
 sub write_template_to_file {
     my $template = shift;
     my $file = sprintf("%s/%s.tpl", $dir, $template );
     my $data = shift;
     my $settings = shift;
+    my $meta = shift;
     my $ret = write_file( $file, $data );
     if ( ref $ret ) {
         report->error( $file, $ret->{error} );
@@ -400,6 +414,17 @@ sub write_template_to_file {
             return;
         }
     }
+
+    if ( $meta ) {
+        my $json = encode_json( $meta, pretty => 1 );
+        my $file = sprintf("%s/%s.tplm", $dir, $template );
+        my $ret = write_file( $file, $json );
+        if ( ref $ret ) {
+            report->error( $file, $ret->{error} );
+            return;
+        }
+    }
+
     return 1;
 }
 
@@ -445,12 +470,14 @@ sub _list {
             id => $id,
             data => $data,
             settings => decode_json( read_settings_from_file( $id )) || {},
+            meta => decode_json( read_meta_from_file( $id )) || {},
         } if defined $data;
     } else {
         for ( $self->read_dir_recursive( $dir ) ) {
             push @data, {
                 id => $_,
                 settings => decode_json( read_settings_from_file( $_ )) || {},
+                meta => decode_json( read_meta_from_file( $_ )) || {},
             }
         }
         if ( my $where = $args{where} ) {
@@ -535,8 +562,14 @@ sub set {
 
     $self->{res}->{data} = $args{data};
     $self->{res}->{settings} = $args{settings};
+    $self->{res}->{meta} = $args{meta} if exists $args{meta};
 
-    write_template_to_file( $self->id, $args{data} || $args{PUTDATA} || $args{POSTDATA}, $args{settings} );
+    return unless write_template_to_file(
+        $self->id,
+        $args{data} || $args{PUTDATA} || $args{POSTDATA},
+        $args{settings},
+        $args{meta},
+    );
 
     return $self->id;
 };
@@ -551,6 +584,7 @@ sub _delete {
 
     my $template = sprintf("%s/%s.tpl", $dir, $args{id} );
     my $settings = sprintf("%s/%s.tpls", $dir, $args{id} );
+    my $meta = sprintf("%s/%s.tplm", $dir, $args{id} );
 
     unless ( -f $template ) {
         report->error("Template not found");
@@ -559,6 +593,7 @@ sub _delete {
 
     unlink $template;
     unlink $settings;
+    unlink $meta;
     return 1;
 }
 
