@@ -119,9 +119,15 @@ like( $requests[-1]->{url}, qr{/cloud/template/identity/get\z}, 'uses identity g
 ok( $cloud->template_identity(login => 'Alice_123'), 'accepts created login' );
 is_deeply( $requests[-1]->{content}, { login => 'alice_123' }, 'forwards normalized login' );
 like( $requests[-1]->{url}, qr{/cloud/template/identity/set\z}, 'uses identity set endpoint' );
+my $max_login = 'a' x 16;
+@responses = (response(200, { login => $max_login }));
+ok( $cloud->template_identity(login => $max_login), 'accepts a 16-character login' );
 $request_count = @requests;
 ok( !defined $cloud->template_identity(login => '../bad'), 'rejects invalid login' );
+ok( !defined $cloud->template_identity(login => 'a' x 17), 'rejects a 17-character login' );
 is( scalar @requests, $request_count, 'does not forward invalid login' );
+@responses = (response(200, { login => 'a' x 32 }));
+ok( $cloud->template_identity, 'reads an existing 32-character login' );
 @responses = (response(200, { error => 'Reserved template login' }));
 ok( !defined $cloud->template_identity(login => 'admin'), 'reports cloud identity error even with HTTP success' );
 is( $report->{error}, 'Reserved template login', 'preserves identity error' );

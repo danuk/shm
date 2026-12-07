@@ -183,7 +183,7 @@ sub template_identity {
     my ( $self, %args ) = @_;
     my $setting = exists $args{login};
     if ( $setting && (!defined $args{login} || ref $args{login}
-        || $args{login} !~ /\A[a-zA-Z][a-zA-Z0-9_-]{2,31}\z/) ) {
+        || $args{login} !~ /\A[a-zA-Z][a-zA-Z0-9_-]{2,15}\z/) ) {
         report->status( 400 );
         report->add_error('Invalid template login');
         return undef;

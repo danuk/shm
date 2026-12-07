@@ -94,6 +94,30 @@ sub invoke {
     die "Invalid output $name: $output: $@" if $@;
     return ($result, $report);
 }
+{
+    no warnings qw(redefine once);
+    my %created;
+    local *LocalUser::lock = sub { 1 };
+    local *LocalLogins::selectall_arrayref = sub { [] };
+    local *LocalLogins::id = sub { undef };
+    local *LocalLogins::add = sub { shift; %created = @_; return 1 };
+    my ($accepted) = invoke('identity/set', 10, 'POST', { login => 'A' x 16 });
+    is($accepted->{login}, 'a' x 16, 'Cloud accepts and normalizes a 16-character template login');
+    is_deeply(\%created, { login => 'a' x 16, type => 'template', user_id => 10 }, 'Cloud creates the normalized template account');
+    %created = ();
+    my ($rejected, $report) = invoke('identity/set', 10, 'POST', { login => 'a' x 17 });
+    is($report->{status}, 400, 'Cloud rejects a 17-character template login');
+    is($rejected->{error}, 'Invalid template login', 'Cloud reports the invalid login');
+    is_deeply(\%created, {}, 'Cloud does not create an overlong template login');
+}
+{
+    no warnings 'redefine';
+    local *LocalLogins::selectall_arrayref = sub { [{ login => 'a' x 32 }] };
+    my ($legacy) = invoke('identity/get', 10, 'GET', {});
+    is($legacy->{login}, 'a' x 32, 'Cloud continues to read existing long template logins');
+    my ($listing) = invoke('public-list', 20, 'GET', {});
+    is($listing->{templates}[0]{owner_login}, 'a' x 32, 'Cloud continues to list templates with existing long logins');
+}
 my $base = { path => 'dir/name', owner_id => 10 };
 my $save_params = { path => 'dir/name', version => '1.2.3', template => 'new', settings => {}, meta => { version => '1.2.3' } };
 my $share_params = { path => 'dir/name', visibility => 'public', emails => [], meta => { description => 'Changed' } };
