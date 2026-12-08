@@ -11,6 +11,7 @@ use Core::Utils qw(
     encode_base64url
     decode_base64url
 );
+use URI::Escape qw(uri_escape_utf8);
 
 use constant {
     CLOUD_URL => 'https://cloud.myshm.ru',
@@ -178,8 +179,37 @@ sub template_share_list {
 }
 
 sub template_public_list {
-    my $self = shift;
-    return $self->_template_request( 'public/list', 'get', {} );
+    my ( $self, %args ) = @_;
+    my %query;
+    for my $field (qw(path cursor folder_cursor)) {
+        next unless exists $args{$field};
+        my $value = $args{$field};
+        unless ( defined $value && !ref $value
+            && ($field eq 'path'
+                ? (length($value) <= 1024 && (!length($value) || $value =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}))
+                : ($value =~ /\A[A-Za-z0-9_-]{1,2048}\z/)) ) {
+            report->status( 400 );
+            report->add_error('Invalid marketplace catalog request');
+            return undef;
+        }
+        $query{$field} = $value;
+    }
+    if ( exists $args{limit} ) {
+        my $limit = $args{limit};
+        unless ( defined $limit && !ref $limit && $limit =~ /\A[1-9][0-9]*\z/ && $limit <= 100 ) {
+            report->status( 400 );
+            report->add_error('Invalid marketplace page size');
+            return undef;
+        }
+        $query{limit} = $limit;
+    }
+    my $action = 'public/list';
+    if (%query) {
+        $action .= '?' . join '&', map {
+            uri_escape_utf8($_) . '=' . uri_escape_utf8($query{$_})
+        } sort keys %query;
+    }
+    return $self->_template_request( $action, 'get', {} );
 }
 
 sub template_own_list {
@@ -312,14 +342,14 @@ sub template_info {
 
 sub template_import {
     my ( $self, %args ) = @_;
-    unless ( _template_id_valid($args{template_id}) && _template_id_valid($args{version_id}) ) {
+    unless ( _template_id_valid($args{template_id}) && _template_version_valid($args{version}) ) {
         report->status( 400 );
-        report->add_error('Invalid template or version ID');
+        report->add_error('Invalid template ID or version');
         return undef;
     }
     return undef unless _template_owner_valid($args{owner_id});
     return $self->_template_request( 'import', 'get', {
-        template_id => $args{template_id}, version_id => $args{version_id},
+        template_id => $args{template_id}, version => $args{version},
         defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
     } );
 }
@@ -373,14 +403,14 @@ sub _template_owner_valid {
 
 sub template_delete {
     my ( $self, %args ) = @_;
-    unless ( _template_id_valid($args{template_id}) && _template_id_valid($args{version_id}) ) {
+    unless ( _template_id_valid($args{template_id}) && _template_version_valid($args{version}) ) {
         report->status( 400 );
-        report->add_error('Invalid template or version ID');
+        report->add_error('Invalid template ID or version');
         return undef;
     }
 
     my $answer = $self->_template_request( 'delete', 'post', {
-        template_id => $args{template_id}, version_id => $args{version_id},
+        template_id => $args{template_id}, version => $args{version},
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;

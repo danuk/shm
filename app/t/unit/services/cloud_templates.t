@@ -1,4 +1,5 @@
 use v5.14;
+use utf8;
 use Test::More;
 use Core::Cloud;
 use Core::Utils qw(encode_json);
@@ -31,7 +32,6 @@ local *Core::Cloud::http = sub {
 
 my $version = '1.2.3';
 my $template_id = '123e4567-e89b-42d3-a456-426614174000';
-my $version_id = '123e4567-e89b-42d3-a456-426614174001';
 my $content_hash = 'a' x 64;
 sub response {
     return bless { code => $_[0], body => $_[1] }, 'Test::CloudTemplateResponse';
@@ -78,8 +78,8 @@ ok( !defined $cloud->template_share(template_id => $template_id, meta => { descr
 ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' }, emails => []), 'rejects empty email list' );
 ok( !defined $cloud->template_share(template_id => $template_id, visibility => 'unknown', meta => { description => 'Example' }, emails => []), 'rejects unknown visibility' );
 ok( !defined $cloud->template_share(template_id => $template_id, visibility => 'public', meta => { description => 'Example' }, emails => ['a@example.com']), 'rejects public sharing with recipients' );
-ok( !defined $cloud->template_import(template_id => $template_id, version_id => '../invalid'), 'rejects invalid import version ID' );
-ok( !defined $cloud->template_import(template_id => $template_id, version_id => {}), 'rejects non-string import version ID' );
+ok( !defined $cloud->template_import(template_id => $template_id, version => '../invalid'), 'rejects invalid import version' );
+ok( !defined $cloud->template_import(template_id => $template_id, version => {}), 'rejects non-string import version' );
 ok( !defined $cloud->template_save(path => 'dir/name', version => $version, template => '', settings => {}, meta => { version => '1.2.4' }), 'rejects conflicting metadata version' );
 ok( !defined $cloud->template_save(path => 'dir/name', version => $version, template => '', settings => {}, meta => {}), 'rejects missing metadata version' );
 ok( !defined $cloud->template_save(path => 'dir/name', template => '', settings => {}, meta => { version => $version }), 'rejects missing save version' );
@@ -128,6 +128,15 @@ is( $requests[-1]->{method}, 'get', 'shared list uses GET' );
 is_deeply( $cloud->template_public_list, { viewer_id => 1, templates => [] }, 'returns marketplace list' );
 like( $requests[-1]->{url}, qr{/cloud/template/public/list\z}, 'uses public list endpoint' );
 is( $requests[-1]->{method}, 'get', 'public list uses GET' );
+@responses = (response(200, { viewer_id => 1, path => 'Каталог', folders => [], templates => [] }));
+ok( $cloud->template_public_list(
+    path => 'Каталог/Примеры', limit => 50, cursor => 'Y2Rl', folder_cursor => 'YWJj',
+), 'requests a paginated marketplace directory' );
+like( $requests[-1]->{url}, qr{/cloud/template/public/list\?cursor=Y2Rl&folder_cursor=YWJj&limit=50&path=%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3%2F%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80%D1%8B\z}, 'encodes marketplace directory pagination parameters' );
+$request_count = @requests;
+ok( !defined $cloud->template_public_list(path => '../invalid'), 'rejects invalid marketplace path' );
+ok( !defined $cloud->template_public_list(limit => 101), 'rejects excessive marketplace page size' );
+is( scalar @requests, $request_count, 'does not forward invalid marketplace catalog requests' );
 
 @responses = (response(200, { login => '' }));
 is_deeply( $cloud->template_identity, { login => '' }, 'reports absent template login' );
@@ -192,39 +201,39 @@ $request_count = @requests;
 ok( !defined $cloud->template_public_unpublish(template_id => 'invalid'), 'rejects invalid unpublication ID' );
 is( scalar @requests, $request_count, 'does not forward invalid unpublication path' );
 
-@responses = (response(200, { template_id => $template_id, path => 'archive/renamed', versions => [{ version_id => $version_id, version => $version, content_hash => $content_hash, description => 'change' }] }));
+@responses = (response(200, { template_id => $template_id, path => 'archive/renamed', versions => [{ version => $version, content_hash => $content_hash, description => 'change' }] }));
 is( $cloud->template_info(template_id => $template_id)->{versions}->[0]->{version}, $version, 'returns template path with its version list' );
 is_deeply( $requests[-1]->{content}, { template_id => $template_id }, 'forwards info template ID' );
 is( $requests[-1]->{method}, 'get', 'info uses GET' );
 
 @responses = (response(200, { template => 'text', settings => {}, meta => {} }));
-is( $cloud->template_import(template_id => $template_id, version_id => $version_id)->{template}, 'text', 'returns imported template' );
-is_deeply( $requests[-1]->{content}, { template_id => $template_id, version_id => $version_id }, 'forwards import fields' );
+is( $cloud->template_import(template_id => $template_id, version => $version)->{template}, 'text', 'returns imported template' );
+is_deeply( $requests[-1]->{content}, { template_id => $template_id, version => $version }, 'forwards import fields' );
 is( $requests[-1]->{method}, 'get', 'import uses GET' );
 @responses = (response(200, { template => 'text', settings => {}, meta => {} }));
-ok( $cloud->template_import(template_id => $template_id, version_id => $version_id, owner_id => 42), 'imports shared version' );
+ok( $cloud->template_import(template_id => $template_id, version => $version, owner_id => 42), 'imports shared version' );
 is( $requests[-1]->{content}->{owner_id}, 42, 'forwards shared owner' );
 $request_count = @requests;
 ok( !defined $cloud->template_info(template_id => $template_id, owner_id => '../1'), 'rejects invalid owner' );
 is( scalar @requests, $request_count, 'does not forward invalid owner' );
 
 @responses = (response(200, { success => 1 }));
-is_deeply( $cloud->template_delete(template_id => $template_id, version_id => $version_id), { success => 1 }, 'returns successful deletion' );
+is_deeply( $cloud->template_delete(template_id => $template_id, version => $version), { success => 1 }, 'returns successful deletion' );
 like( $requests[-1]->{url}, qr{/cloud/template/delete\z}, 'uses cloud deletion endpoint' );
 is( $requests[-1]->{method}, 'post', 'deletion uses POST' );
-is_deeply( $requests[-1]->{content}, { template_id => $template_id, version_id => $version_id }, 'forwards stable IDs for deletion' );
+is_deeply( $requests[-1]->{content}, { template_id => $template_id, version => $version }, 'forwards template and SemVer for deletion' );
 
 @responses = (response(200, { data => [{ success => 1 }] }));
-ok( $cloud->template_delete(template_id => $template_id, version_id => $version_id), 'accepts wrapped cloud response' );
+ok( $cloud->template_delete(template_id => $template_id, version => $version), 'accepts wrapped cloud response' );
 @responses = (response(404, { error => 'not found' }));
-ok( !defined $cloud->template_delete(template_id => $template_id, version_id => $version_id), 'reports version not found' );
+ok( !defined $cloud->template_delete(template_id => $template_id, version => $version), 'reports version not found' );
 is( $report->{status}, 404, 'preserves deletion 404' );
 @responses = (response(200, { success => 0 }));
-ok( !defined $cloud->template_delete(template_id => $template_id, version_id => $version_id), 'rejects unsuccessful deletion response' );
+ok( !defined $cloud->template_delete(template_id => $template_id, version => $version), 'rejects unsuccessful deletion response' );
 is( $report->{status}, 502, 'invalid deletion response is a gateway error' );
 $request_count = @requests;
-ok( !defined $cloud->template_delete(template_id => $template_id, version_id => 'invalid'), 'rejects invalid deletion version ID' );
-ok( !defined $cloud->template_delete(template_id => 'invalid', version_id => $version_id), 'rejects invalid deletion template ID' );
+ok( !defined $cloud->template_delete(template_id => $template_id, version => '../invalid'), 'rejects invalid deletion version' );
+ok( !defined $cloud->template_delete(template_id => 'invalid', version => $version), 'rejects invalid deletion template ID' );
 is( $report->{status}, 400, 'invalid deletion arguments report a client error' );
 is( scalar @requests, $request_count, 'does not forward invalid deletion requests' );
 

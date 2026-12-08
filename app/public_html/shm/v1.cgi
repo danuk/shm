@@ -2443,6 +2443,12 @@ state $routes //= {
     GET => {
         controller => 'Cloud',
         method => 'template_public_list',
+        params => {
+            path => { type => 'string', max_length => 1024 },
+            cursor => { type => 'string', max_length => 2048 },
+            folder_cursor => { type => 'string', max_length => 2048 },
+            limit => { type => 'integer', min => 1, max => 100 },
+        },
         args => { format => 'json' },
     },
 },
@@ -2523,7 +2529,7 @@ state $routes //= {
         method => 'template_import',
         params => {
             template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
-            version_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
+            version => { type => 'string', required => 1, min_length => 5 },
             owner_id => { type => 'integer', min => 1 },
         },
         args => { format => 'json' },
@@ -2557,7 +2563,7 @@ state $routes //= {
         method => 'template_delete',
         params => {
             template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
-            version_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
+            version => { type => 'string', required => 1, min_length => 5 },
         },
         args => { format => 'json' },
     },
