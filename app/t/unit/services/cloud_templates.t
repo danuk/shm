@@ -157,6 +157,18 @@ ok( $cloud->template_public_list(
     path => 'Каталог/Примеры', limit => 50, cursor => 'Y2Rl', folder_cursor => 'YWJj',
 ), 'requests a paginated marketplace directory' );
 like( $requests[-1]->{url}, qr{/cloud/template/public/list\?cursor=Y2Rl&folder_cursor=YWJj&limit=50&path=%D0%9A%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3%2F%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80%D1%8B\z}, 'encodes marketplace directory pagination parameters' );
+{
+    local $ENV{REQUEST_METHOD} = 'GET';
+    local $ENV{CONTENT_TYPE} = 'application/json';
+    local $ENV{QUERY_STRING} = 'path=%D0%A3%D0%B2%D0%B5%D0%B4%D0%BE%D0%BC%D0%BB%D0%B5%D0%BD%D0%B8%D1%8F&limit=50';
+    CGI::initialize_globals();
+    my %params = Core::Utils::parse_args();
+    is( $params{path}, 'Уведомления', 'decodes Cyrillic URL parameters for JSON GET requests' );
+    @responses = (response(200, { templates => [] }));
+    ok( $cloud->template_public_list(%params), 'accepts a Cyrillic marketplace path from the request' );
+    like( $requests[-1]->{url}, qr{path=%D0%A3%D0%B2%D0%B5%D0%B4%D0%BE%D0%BC%D0%BB%D0%B5%D0%BD%D0%B8%D1%8F\z}, 'forwards the Cyrillic path encoded once' );
+    CGI::initialize_globals();
+}
 $request_count = @requests;
 ok( !defined $cloud->template_public_list(path => '../invalid'), 'rejects invalid marketplace path' );
 ok( !defined $cloud->template_public_list(limit => 101), 'rejects excessive marketplace page size' );
