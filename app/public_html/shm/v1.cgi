@@ -2423,7 +2423,8 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_share',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
+            new_path => { type => 'string', min_length => 1 },
             emails => { type => 'array', required => 1 },
             visibility => { type => 'string' },
             meta => { type => 'object', required => 1 },
@@ -2473,7 +2474,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_public_vote',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             owner_id => { type => 'integer', required => 1, min => 1 },
             rating => { type => 'integer', required => 1, min => 1, max => 5 },
         },
@@ -2485,7 +2486,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_public_unpublish',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
         },
         args => { format => 'json' },
     },
@@ -2495,8 +2496,9 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_save',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            path => { type => 'string', min_length => 1 },
             version => { type => 'string', required => 1, min_length => 5 },
+            template_id => { type => 'string', min_length => 36, max_length => 36 },
             template => { type => 'string' },
             settings => { type => 'object', required => 1 },
             meta => { type => 'object', required => 1 },
@@ -2509,7 +2511,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_info',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             owner_id => { type => 'integer', min => 1 },
         },
         args => { format => 'json' },
@@ -2520,8 +2522,8 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_import',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
-            version => { type => 'string', required => 1, min_length => 5 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
+            version_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             owner_id => { type => 'integer', min => 1 },
         },
         args => { format => 'json' },
@@ -2532,7 +2534,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_tracking',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             owner_id => { type => 'integer', required => 1, min => 1 },
         },
         args => { format => 'json' },
@@ -2541,7 +2543,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_tracking',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             owner_id => { type => 'integer', required => 1, min => 1 },
             mode => { type => 'string', required => 1 },
             enabled => { type => 'boolean' },
@@ -2554,8 +2556,8 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_delete',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
-            version => { type => 'string', required => 1, min_length => 5 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
+            version_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
         },
         args => { format => 'json' },
     },
@@ -2565,7 +2567,7 @@ state $routes //= {
         controller => 'Cloud',
         method => 'template_delete_all',
         params => {
-            path => { type => 'string', required => 1, min_length => 1 },
+            template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             confirmed => { type => 'boolean', required => 1 },
         },
         args => { format => 'json' },

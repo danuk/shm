@@ -130,24 +130,26 @@ sub template_share {
     my ( $self, %args ) = @_;
     my $visibility = exists $args{visibility} ? $args{visibility} : 'selective';
     my $meta = $args{meta};
-    unless ( defined $args{path} && !ref $args{path} && length $args{path}
+    unless ( _template_id_valid($args{template_id})
         && defined $visibility && !ref $visibility && ($visibility eq 'public' || $visibility eq 'selective')
+        && (!exists $args{new_path} || (defined $args{new_path} && !ref $args{new_path}
+            && $args{new_path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}))
         && ref $meta eq 'HASH' && defined $meta->{description}
         && !ref $meta->{description} && $meta->{description} =~ /\S/
-        && (!exists $meta->{category} || (defined $meta->{category} && !ref $meta->{category}
-            && ($meta->{category} eq '' || ($meta->{category} !~ /[\\\x00-\x1f\x7f]/
-                && !grep { !/\S/ || $_ eq '.' || $_ eq '..' } split('/', $meta->{category}, -1)))))
+        && !exists $meta->{category}
         && (!exists $meta->{tags} || (ref $meta->{tags} eq 'ARRAY'
             && !grep { !defined $_ || ref $_ || !/\S/ || /[\x00-\x1f\x7f]/ } @{ $meta->{tags} }))
         && ref $args{emails} eq 'ARRAY' && ($visibility eq 'public' ? !@{ $args{emails} } : @{ $args{emails} })
         && !grep { ref $_ || !defined $_ || $_ !~ /\A[^\s\@]+\@[^\s\@]+\.[^\s\@]+\z/ } @{ $args{emails} } ) {
         report->status( 400 );
-        report->add_error('Invalid template path, description, category, tags or email list');
+        report->add_error('Invalid template ID, description, path, metadata or email list');
         return undef;
     }
     my $answer = $self->_template_request( 'shared/save', 'post', {
-        path => $args{path}, emails => $args{emails}, visibility => $visibility,
-        meta => { map { exists $meta->{$_} ? ($_ => $meta->{$_}) : () } qw(description category tags) },
+        template_id => $args{template_id},
+        exists $args{new_path} ? (new_path => $args{new_path}) : (),
+        emails => $args{emails}, visibility => $visibility,
+        meta => { map { exists $meta->{$_} ? ($_ => $meta->{$_}) : () } qw(description tags) },
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
@@ -156,7 +158,13 @@ sub template_share {
         report->add_error( $result->{error} );
         return undef;
     }
-    unless ( ref $result eq 'HASH' && $result->{success} ) {
+    unless ( ref $result eq 'HASH' && $result->{success}
+        && (!exists $args{new_path} || (
+            defined $result->{template_id} && !ref $result->{template_id}
+            && $result->{template_id} eq $args{template_id}
+            && defined $result->{path} && !ref $result->{path}
+            && $result->{path} eq $args{new_path}
+        )) ) {
         report->status( 502 );
         report->add_error('Invalid cloud template share response');
         return undef;
@@ -211,16 +219,15 @@ sub template_identity {
 
 sub template_public_vote {
     my ( $self, %args ) = @_;
-    unless ( defined $args{path} && !ref $args{path}
-        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+    unless ( _template_id_valid($args{template_id})
         && defined $args{owner_id} && !ref $args{owner_id} && $args{owner_id} =~ /\A[1-9][0-9]*\z/
         && defined $args{rating} && !ref $args{rating} && $args{rating} =~ /\A[1-5]\z/ ) {
         report->status( 400 );
-        report->add_error('Invalid template or rating');
+        report->add_error('Invalid template ID or rating');
         return undef;
     }
     my $answer = $self->_template_request( 'public/vote', 'post', {
-        path => $args{path}, owner_id => $args{owner_id}, rating => $args{rating},
+        template_id => $args{template_id}, owner_id => $args{owner_id}, rating => $args{rating},
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
@@ -244,13 +251,12 @@ sub template_public_vote {
 
 sub template_public_unpublish {
     my ( $self, %args ) = @_;
-    unless ( defined $args{path} && !ref $args{path}
-        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z} ) {
+    unless ( _template_id_valid($args{template_id}) ) {
         report->status( 400 );
-        report->add_error('Invalid template path');
+        report->add_error('Invalid template ID');
         return undef;
     }
-    my $answer = $self->_template_request( 'public/unpublish', 'post', { path => $args{path} } ) or return undef;
+    my $answer = $self->_template_request( 'public/unpublish', 'post', { template_id => $args{template_id} } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
     if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
@@ -268,17 +274,22 @@ sub template_public_unpublish {
 
 sub template_save {
     my ( $self, %args ) = @_;
+    my $target_valid = defined $args{template_id}
+        ? _template_id_valid($args{template_id})
+        : defined $args{path} && !ref $args{path}
+            && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z};
     unless ( _template_version_valid($args{version}) && defined $args{template} && !ref $args{template}
         && ref $args{meta} eq 'HASH' && ref $args{settings} eq 'HASH'
+        && $target_valid
         && defined $args{meta}->{version} && !ref $args{meta}->{version} && $args{meta}->{version} eq $args{version} ) {
         report->status( 400 );
         report->add_error('Invalid template version, content, metadata or settings');
         return undef;
     }
     my %meta = %{ $args{meta} };
-    delete @meta{qw(rating installs owner)};
+    delete @meta{qw(rating installs owner cloud_template_id)};
     return $self->_template_request( 'save', 'put', {
-        path => $args{path},
+        defined $args{template_id} ? (template_id => $args{template_id}) : (path => $args{path}),
         version => $args{version},
         template => $args{template},
         settings => $args{settings},
@@ -288,22 +299,27 @@ sub template_save {
 
 sub template_info {
     my ( $self, %args ) = @_;
+    unless ( _template_id_valid($args{template_id}) ) {
+        report->status( 400 );
+        report->add_error('Invalid template ID');
+        return undef;
+    }
     return undef unless _template_owner_valid($args{owner_id});
     return $self->_template_request( 'info', 'get', {
-        path => $args{path}, defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
+        template_id => $args{template_id}, defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
     } );
 }
 
 sub template_import {
     my ( $self, %args ) = @_;
-    unless ( _template_version_valid($args{version}) ) {
+    unless ( _template_id_valid($args{template_id}) && _template_id_valid($args{version_id}) ) {
         report->status( 400 );
-        report->add_error('Invalid template version');
+        report->add_error('Invalid template or version ID');
         return undef;
     }
     return undef unless _template_owner_valid($args{owner_id});
     return $self->_template_request( 'import', 'get', {
-        path => $args{path}, version => $args{version},
+        template_id => $args{template_id}, version_id => $args{version_id},
         defined $args{owner_id} ? ( owner_id => $args{owner_id} ) : (),
     } );
 }
@@ -311,8 +327,7 @@ sub template_import {
 sub template_tracking {
     my ( $self, %args ) = @_;
     my $mode = $args{mode} // 'read';
-    unless ( defined $args{path} && !ref $args{path}
-        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+    unless ( _template_id_valid($args{template_id})
         && defined $args{owner_id} && !ref $args{owner_id} && $args{owner_id} =~ /\A[1-9][0-9]*\z/
         && !ref $mode && $mode =~ /\A(?:read|subscribe|initialize|download)\z/
         && (($mode ne 'subscribe' && $mode ne 'initialize') || (defined $args{enabled} && !ref $args{enabled} && $args{enabled} =~ /\A[01]\z/)) ) {
@@ -321,7 +336,7 @@ sub template_tracking {
         return undef;
     }
     my $answer = $self->_template_request( 'tracking', $mode eq 'read' ? 'get' : 'post', {
-        path => $args{path}, owner_id => $args{owner_id}, mode => $mode,
+        template_id => $args{template_id}, owner_id => $args{owner_id}, mode => $mode,
         $mode eq 'subscribe' || $mode eq 'initialize' ? (enabled => $args{enabled}) : (),
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
@@ -358,15 +373,14 @@ sub _template_owner_valid {
 
 sub template_delete {
     my ( $self, %args ) = @_;
-    unless ( defined $args{path} && !ref $args{path} && length $args{path}
-        && _template_version_valid($args{version}) ) {
+    unless ( _template_id_valid($args{template_id}) && _template_id_valid($args{version_id}) ) {
         report->status( 400 );
-        report->add_error('Invalid template path or version');
+        report->add_error('Invalid template or version ID');
         return undef;
     }
 
     my $answer = $self->_template_request( 'delete', 'post', {
-        path => $args{path}, version => $args{version},
+        template_id => $args{template_id}, version_id => $args{version_id},
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
@@ -380,14 +394,13 @@ sub template_delete {
 
 sub template_delete_all {
     my ( $self, %args ) = @_;
-    unless ( defined $args{path} && !ref $args{path}
-        && $args{path} =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+    unless ( _template_id_valid($args{template_id})
         && defined $args{confirmed} && !ref $args{confirmed} && $args{confirmed} =~ /\A[01]\z/ ) {
         report->status( 400 );
-        report->add_error('Invalid template path');
+        report->add_error('Invalid template ID');
         return undef;
     }
-    my $answer = $self->_template_request( 'delete-all', 'post', { path => $args{path}, confirmed => $args{confirmed} } ) or return undef;
+    my $answer = $self->_template_request( 'delete-all', 'post', { template_id => $args{template_id}, confirmed => $args{confirmed} } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
     $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
     if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
@@ -406,6 +419,12 @@ sub template_delete_all {
 sub _template_version_valid {
     my ( $version ) = @_;
     return defined $version && !ref $version && $version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/;
+}
+
+sub _template_id_valid {
+    my ( $id ) = @_;
+    return defined $id && !ref $id
+        && $id =~ /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/;
 }
 
 sub config {
