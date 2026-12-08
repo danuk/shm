@@ -135,6 +135,10 @@ is_deeply( $requests[-1]->{content}->{meta}, { description => 'Example', tags =>
 @responses = (response(200, { success => 1, template_id => $template_id, path => 'archive/renamed' }));
 ok( $cloud->template_share(template_id => $template_id, new_path => 'archive/renamed', meta => { description => 'Example' }, emails => ['a@example.com']), 'changes the path through the share operation' );
 is_deeply( $requests[-1]->{content}, { template_id => $template_id, new_path => 'archive/renamed', visibility => 'selective', meta => { description => 'Example' }, emails => ['a@example.com'] }, 'forwards the new path with share metadata' );
+@responses = (response(200, { success => 1, template_id => $template_id, path => 'непроверенные/archive/renamed' }));
+ok( $cloud->template_share(template_id => $template_id, new_path => 'archive/renamed', meta => { description => 'Example' }, emails => ['a@example.com']), 'accepts the unverified Marketplace prefix added by Cloud' );
+@responses = (response(200, { success => 1, template_id => $template_id, path => 'непроверенные/непроверенные/archive/renamed' }));
+ok( !defined $cloud->template_share(template_id => $template_id, new_path => 'непроверенные/archive/renamed', meta => { description => 'Example' }, emails => ['a@example.com']), 'rejects a duplicated unverified prefix' );
 @responses = (response(200, { success => 1, template_id => $template_id, path => 'different/path' }));
 ok( !defined $cloud->template_share(template_id => $template_id, new_path => 'archive/renamed', meta => { description => 'Example' }, emails => ['a@example.com']), 'rejects a response that did not confirm the requested path' );
 is( $report->{status}, 502, 'reports a wrong path confirmation as a Cloud gateway error' );

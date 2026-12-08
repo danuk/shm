@@ -1,6 +1,7 @@
 package Core::Cloud;
 
 use v5.14;
+use utf8;
 use parent 'Core::Base';
 use Core::Base;
 use Core::Utils qw(
@@ -164,7 +165,9 @@ sub template_share {
             defined $result->{template_id} && !ref $result->{template_id}
             && $result->{template_id} eq $args{template_id}
             && defined $result->{path} && !ref $result->{path}
-            && $result->{path} eq $args{new_path}
+            && ($result->{path} eq $args{new_path}
+                || (index($args{new_path}, 'непроверенные/') != 0
+                    && $result->{path} eq 'непроверенные/' . $args{new_path}))
         )) ) {
         report->status( 502 );
         report->add_error('Invalid cloud template share response');
