@@ -132,6 +132,24 @@ sub template_share {
     my ( $self, %args ) = @_;
     my $visibility = exists $args{visibility} ? $args{visibility} : 'selective';
     my $meta = $args{meta};
+    my $managed = exists $args{recipients} || exists $args{access_revision};
+    my $recipients_valid = !$managed || (
+        ref $args{recipients} eq 'ARRAY'
+        && defined $args{access_revision} && !ref $args{access_revision}
+        && $args{access_revision} =~ /\A[0-9a-f]{64}\z/
+        && !grep {
+            ref $_ ne 'HASH' || !defined $_->{permission} || ref $_->{permission}
+                || ($_->{permission} ne 'read' && $_->{permission} ne 'edit')
+                || (exists $_->{recipient_id}
+                    ? (!defined $_->{recipient_id} || ref $_->{recipient_id}
+                        || $_->{recipient_id} !~ /\A[1-9][0-9]*\z/ || exists $_->{email} || exists $_->{login})
+                    : exists $_->{email}
+                        ? (exists $_->{login} || !defined $_->{email} || ref $_->{email}
+                            || length($_->{email}) > 128 || $_->{email} !~ /\A[^\s\@]+\@[^\s\@]+\.[^\s\@]+\z/)
+                        : (!defined $_->{login} || ref $_->{login}
+                            || $_->{login} !~ /\A[a-zA-Z][a-zA-Z0-9_-]{2,31}\z/))
+        } @{ $args{recipients} }
+    );
     unless ( _template_id_valid($args{template_id})
         && defined $visibility && !ref $visibility && ($visibility eq 'public' || $visibility eq 'selective')
         && (!exists $args{new_path} || (defined $args{new_path} && !ref $args{new_path}
@@ -141,7 +159,9 @@ sub template_share {
         && !exists $meta->{category}
         && (!exists $meta->{tags} || (ref $meta->{tags} eq 'ARRAY'
             && !grep { !defined $_ || ref $_ || !/\S/ || /[\x00-\x1f\x7f]/ } @{ $meta->{tags} }))
-        && ref $args{emails} eq 'ARRAY' && ($visibility eq 'public' ? !@{ $args{emails} } : @{ $args{emails} })
+        && $recipients_valid
+        && ref $args{emails} eq 'ARRAY'
+        && ($managed || $visibility eq 'public' ? !@{ $args{emails} } : @{ $args{emails} })
         && !grep { ref $_ || !defined $_ || $_ !~ /\A[^\s\@]+\@[^\s\@]+\.[^\s\@]+\z/ } @{ $args{emails} } ) {
         report->status( 400 );
         report->add_error('Invalid template ID, description, path, metadata or email list');
@@ -151,6 +171,7 @@ sub template_share {
         template_id => $args{template_id},
         exists $args{new_path} ? (new_path => $args{new_path}) : (),
         emails => $args{emails}, visibility => $visibility,
+        $managed ? (recipients => $args{recipients}, access_revision => $args{access_revision}) : (),
         meta => { map { exists $meta->{$_} ? ($_ => $meta->{$_}) : () } qw(description tags) },
     } ) or return undef;
     my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
@@ -322,7 +343,7 @@ sub template_save {
         return undef;
     }
     my %meta = %{ $args{meta} };
-    delete @meta{qw(rating installs owner cloud_template_id)};
+    delete @meta{qw(rating installs owner cloud_template_id shared_with shared_access_count)};
     my $answer = $self->_template_request( $args{create_new} ? 'save-new' : 'save', 'put', {
         defined $args{template_id} ? (template_id => $args{template_id}) : (path => $args{path}),
         version => $args{version},

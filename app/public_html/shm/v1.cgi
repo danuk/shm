@@ -2426,6 +2426,8 @@ state $routes //= {
             template_id => { type => 'string', required => 1, min_length => 36, max_length => 36 },
             new_path => { type => 'string', min_length => 1 },
             emails => { type => 'array', required => 1 },
+            recipients => { type => 'array' },
+            access_revision => { type => 'string', min_length => 64, max_length => 64 },
             visibility => { type => 'string' },
             meta => { type => 'object', required => 1 },
         },

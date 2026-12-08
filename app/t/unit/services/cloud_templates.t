@@ -41,7 +41,8 @@ sub response {
 is_deeply(
     $cloud->template_save(
         path => 'dir/name', version => $version, template => 'text', settings => { x => 1 },
-        meta => { version => $version, description => 'change', rating => 5, installs => 99, owner => 'other', cloud_template_id => $template_id },
+        meta => { version => $version, description => 'change', rating => 5, installs => 99, owner => 'other',
+            cloud_template_id => $template_id, shared_with => ['old@example.com'], shared_access_count => 1 },
     ),
     { ok => 1 }, 'returns cloud response',
 );
@@ -156,6 +157,35 @@ is( $requests[-1]->{method}, 'get', 'shared list uses GET' );
 is_deeply( $cloud->template_public_list, { viewer_id => 1, templates => [] }, 'returns marketplace list' );
 like( $requests[-1]->{url}, qr{/cloud/template/public/list\z}, 'uses public list endpoint' );
 is( $requests[-1]->{method}, 'get', 'public list uses GET' );
+my $revision = 'b' x 64;
+my $recipients = [
+    { recipient_id => '42', permission => 'read' },
+    { email => 'editor@example.com', permission => 'edit' },
+    { login => 'editor_name', permission => 'edit' },
+];
+@responses = (response(200, { success => 1 }));
+ok( $cloud->template_share(template_id => $template_id, visibility => 'selective', meta => { description => 'Example' },
+    emails => [], recipients => $recipients, access_revision => $revision), 'accepts managed access with individual permissions' );
+is_deeply( $requests[-1]->{content}->{recipients}, $recipients, 'forwards managed access entries' );
+@responses = (response(200, { success => 1 }));
+ok( $cloud->template_share(template_id => $template_id, visibility => 'selective', meta => { description => 'Example' },
+    emails => [], recipients => [], access_revision => $revision), 'allows revoking every recipient' );
+my $before_invalid_access = @requests;
+ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' },
+    emails => [], recipients => [{ email => 'a@example.com', permission => 'admin' }], access_revision => $revision),
+    'rejects unknown recipient permissions' );
+ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' },
+    emails => [], recipients => [{ recipient_id => '42', email => 'a@example.com', permission => 'edit' }], access_revision => $revision),
+    'rejects mixed recipient identities' );
+ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' },
+    emails => [], recipients => [{ login => 'not a login', permission => 'edit' }], access_revision => $revision),
+    'rejects invalid public template login' );
+ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' },
+    emails => [], recipients => [{ login => 'editor', email => 'a@example.com', permission => 'edit' }], access_revision => $revision),
+    'rejects mixed login and email identities' );
+ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' },
+    emails => [], recipients => $recipients, access_revision => 'bad'), 'requires an access revision' );
+is( scalar @requests, $before_invalid_access, 'does not forward invalid access requests' );
 @responses = (response(200, { viewer_id => 1, path => 'Каталог', folders => [], templates => [] }));
 ok( $cloud->template_public_list(
     path => 'Каталог/Примеры', limit => 50, cursor => 'Y2Rl', folder_cursor => 'YWJj',
