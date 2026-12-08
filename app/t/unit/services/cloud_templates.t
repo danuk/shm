@@ -59,11 +59,33 @@ ok( $cloud->template_save(template_id => $template_id, version => '1.2.4',
 is_deeply( $requests[-1]->{content}, {
     template_id => $template_id, version => '1.2.4', template => 'text', settings => {}, meta => { version => '1.2.4' },
 }, 'updates a moved template by ID without sending its path' );
+@responses = (response(200, { success => 1, template_id => $template_id, content_hash => $content_hash }));
+ok( $cloud->template_save(path => 'dir/new', create_new => 1, version => $version,
+    template => 'text', settings => {}, meta => { version => $version }), 'requests an explicitly new Cloud template' );
+like( $requests[-1]->{url}, qr{/cloud/template/save-new\z}, 'uses a separate endpoint so older Cloud versions cannot silently reuse a path' );
+is_deeply( $requests[-1]->{content}, {
+    path => 'dir/new', version => $version, template => 'text', settings => {}, meta => { version => $version },
+}, 'forwards the new template path and version' );
+my $before_missing_endpoint = @requests;
+@responses = (response(404, { error => 'Not found' }));
+ok( !defined $cloud->template_save(path => 'dir/new', create_new => 1, version => $version,
+    template => 'text', settings => {}, meta => { version => $version }), 'reports an unavailable new-template endpoint' );
+is( scalar @requests, $before_missing_endpoint + 1, 'does not fall back to the existing save endpoint' );
 
 @responses = (response(413, { error => 'Template, settings or metadata exceed the 1 MiB file limit' }));
 ok( !defined $cloud->template_save(path => 'dir/name', version => $version, template => 'text', settings => {}, meta => { version => $version }), 'reports cloud upload size rejection' );
 is( $report->{status}, 413, 'preserves upload size status' );
 is( $report->{error}, 'Template, settings or metadata exceed the 1 MiB file limit', 'preserves upload size error' );
+
+@responses = (response(200, { error => 'Template not found' }));
+ok( !defined $cloud->template_save(template_id => $template_id, version => $version, template => 'text',
+    settings => {}, meta => { version => $version }), 'reports a Cloud save error even with HTTP success' );
+is( $report->{status}, 502, 'Cloud save error with HTTP success is a gateway error' );
+is( $report->{error}, 'Template not found', 'preserves the Cloud save error' );
+@responses = (response(200, { data => [{ error => 'Template not found' }] }));
+ok( !defined $cloud->template_save(template_id => $template_id, version => $version, template => 'text',
+    settings => {}, meta => { version => $version }), 'reports a wrapped Cloud save error' );
+is( $report->{error}, 'Template not found', 'preserves the wrapped Cloud save error' );
 
 @responses = (response(404, { error => 'not found' }));
 ok( !defined $cloud->template_share(template_id => $template_id, meta => { description => 'Example' }, emails => ['a@example.com']), 'share reports cloud failure' );
@@ -85,6 +107,8 @@ ok( !defined $cloud->template_save(path => 'dir/name', version => $version, temp
 ok( !defined $cloud->template_save(path => 'dir/name', template => '', settings => {}, meta => { version => $version }), 'rejects missing save version' );
 ok( !defined $cloud->template_save(path => 'dir/name', template_id => 'invalid', version => $version,
     template => '', settings => {}, meta => { version => $version }), 'rejects invalid stable ID on save' );
+ok( !defined $cloud->template_save(template_id => $template_id, create_new => 1, version => $version,
+    template => '', settings => {}, meta => { version => $version }), 'rejects creating a new template with an existing ID' );
 ok( !defined $cloud->template_share(template_id => $template_id, new_path => '../outside', meta => { description => 'Example' }, emails => ['a@example.com']), 'rejects invalid share destination' );
 is( $report->{status}, 400, 'invalid version reports a client error' );
 is( scalar @requests, $request_count, 'does not forward invalid requests' );

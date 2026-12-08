@@ -2505,6 +2505,7 @@ state $routes //= {
             path => { type => 'string', min_length => 1 },
             version => { type => 'string', required => 1, min_length => 5 },
             template_id => { type => 'string', min_length => 36, max_length => 36 },
+            create_new => { type => 'boolean' },
             template => { type => 'string' },
             settings => { type => 'object', required => 1 },
             meta => { type => 'object', required => 1 },

@@ -311,6 +311,8 @@ sub template_save {
     unless ( _template_version_valid($args{version}) && defined $args{template} && !ref $args{template}
         && ref $args{meta} eq 'HASH' && ref $args{settings} eq 'HASH'
         && $target_valid
+        && (!defined $args{create_new} || (!ref $args{create_new} && $args{create_new} =~ /\A[01]\z/
+            && (!$args{create_new} || !defined $args{template_id})))
         && defined $args{meta}->{version} && !ref $args{meta}->{version} && $args{meta}->{version} eq $args{version} ) {
         report->status( 400 );
         report->add_error('Invalid template version, content, metadata or settings');
@@ -318,13 +320,21 @@ sub template_save {
     }
     my %meta = %{ $args{meta} };
     delete @meta{qw(rating installs owner cloud_template_id)};
-    return $self->_template_request( 'save', 'put', {
+    my $answer = $self->_template_request( $args{create_new} ? 'save-new' : 'save', 'put', {
         defined $args{template_id} ? (template_id => $args{template_id}) : (path => $args{path}),
         version => $args{version},
         template => $args{template},
         settings => $args{settings},
         meta => \%meta,
-    } );
+    } ) or return undef;
+    my $result = ref $answer eq 'HASH' && exists $answer->{data} ? $answer->{data} : $answer;
+    $result = $result->[0] if ref $result eq 'ARRAY' && @$result == 1;
+    if ( ref $result eq 'HASH' && defined $result->{error} && !ref $result->{error} && length $result->{error} ) {
+        report->status( 502 );
+        report->add_error( $result->{error} );
+        return undef;
+    }
+    return $answer;
 }
 
 sub template_info {
