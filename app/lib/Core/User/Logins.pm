@@ -338,14 +338,19 @@ sub api_delete {
 
     return { error => 1 } unless $args{login} && $args{type};
 
-    $self->delete(
+    my $deleted = $self->delete(
         where => {
             login => $args{login},
             type => $args{type},
         },
     );
 
-    $self->user->set( login => '' );
+    if ( $deleted ) {
+        $self->user->set(
+            login => '',
+            where => { login => $args{login} },
+        );
+    }
 
     return { success => 1 };
 }
