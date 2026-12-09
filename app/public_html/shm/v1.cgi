@@ -1526,6 +1526,18 @@ state $routes //= {
         swagger => { summary => 'Удаление шаблона' },
     },
 },
+'/admin/template-rename' => {
+    POST => {
+        controller => 'Template',
+        method => 'api_rename',
+        params => {
+            id => { type => 'string', required => 1, min_length => 1 },
+            new_id => { type => 'string', required => 1, min_length => 1 },
+        },
+        args => { format => 'json' },
+        swagger => { tags => 'Шаблоны', summary => 'Переименование шаблона' },
+    },
+},
 '/admin/template-favorites' => {
    GET => {
        controller => 'Template',

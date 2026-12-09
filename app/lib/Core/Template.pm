@@ -10,6 +10,7 @@ use Template::Stash;
 use File::Find qw(find);
 use File::Basename;
 use File::Path qw(make_path);
+use Errno qw(EEXIST);
 
 use Core::Utils qw(
     encode_json_perl
@@ -61,6 +62,12 @@ sub init {
 # fake
 sub table { return 'templates' };
 sub dbh { shift->dbh_auto_commit };
+
+sub lock {
+    my $self = shift;
+    return 1 if $self->{file_mode};
+    return $self->SUPER::lock( @_ );
+}
 
 sub structure {
     return {
@@ -125,6 +132,144 @@ sub api_set_favorite {
         return undef;
     }
     return { favorites => \@favorites };
+}
+
+sub _rename_file_template {
+    my ( $self, $id, $new_id ) = @_;
+    if ( $id =~ m{\A/|/\z|//|(?:\A|/)\.\.?(/|\z)|\x00} ) {
+        report->status( 400 );
+        report->add_error('Invalid template path');
+        return undef;
+    }
+
+    my ( @linked, @removed );
+    my $status = 500;
+    my $error = 'Cannot rename template';
+    my $ok = eval {
+        for my $path ( dirname($id), dirname($new_id) ) {
+            my $current = $dir;
+            die "Unsafe template directory\n" if -l $current || !-d $current;
+            next if $path eq '.';
+            for my $part ( split '/', $path ) {
+                $current .= "/$part";
+                die "Unsafe template directory\n" if -l $current || (-e $current && !-d $current);
+            }
+        }
+        my $source = "$dir/$id.tpl";
+        unless ( -e $source || -l $source ) {
+            $status = 404;
+            $error = 'Template not found';
+            die "Template not found\n";
+        }
+        my @files;
+        for my $suffix (qw(tpl tpls tplm)) {
+            my $from = "$dir/$id.$suffix";
+            my $to = "$dir/$new_id.$suffix";
+            die "Unsafe template file\n" if -l $from || (-e $from && !-f $from);
+            if ( -e $to || -l $to ) {
+                $status = 409;
+                $error = 'Template path already exists';
+                die "Template path already exists\n";
+            }
+            push @files, [ $from, $to ] if -e $from;
+        }
+        die "Template file disappeared\n" unless grep { $_->[0] eq $source } @files;
+        my $destination_dir = dirname("$dir/$new_id");
+        unless ( -d $destination_dir ) {
+            my $errors;
+            make_path( $destination_dir, { error => \$errors } );
+            die "Cannot create template directory\n" if @$errors;
+        }
+        for my $pair ( reverse @files ) {
+            my ( $from, $to ) = @$pair;
+            unless ( link $from, $to ) {
+                if ( $! == EEXIST ) {
+                    $status = 409;
+                    $error = 'Template path already exists';
+                }
+                die "Cannot link template file: $!\n";
+            }
+            push @linked, [ $from, $to ];
+        }
+        for my $pair ( reverse @linked ) {
+            my @source = lstat $pair->[0];
+            my @target = lstat $pair->[1];
+            die "Template file changed during rename\n" unless @source && @target
+                && -f _ && $source[0] == $target[0] && $source[1] == $target[1];
+            unlink $pair->[0] or die "Cannot remove old template file: $!\n";
+            push @removed, $pair;
+        }
+        1;
+    };
+    unless ( $ok ) {
+        my $cause = $@ || 'Unknown file error';
+        my $rollback_failed = 0;
+        for my $pair ( @removed ) {
+            unless ( link $pair->[1], $pair->[0] ) {
+                logger->error("Cannot restore template file $pair->[0]: $!");
+                $rollback_failed = 1;
+            }
+        }
+        for my $pair ( reverse @linked ) {
+            my @source = lstat $pair->[0];
+            my @target = lstat $pair->[1];
+            if ( @target && @source && $source[0] == $target[0] && $source[1] == $target[1] ) {
+                unless ( unlink $pair->[1] ) {
+                    logger->error("Cannot remove renamed template file $pair->[1]: $!");
+                    $rollback_failed = 1;
+                }
+            } elsif ( @target ) {
+                $rollback_failed = 1;
+            }
+        }
+        logger->error("Cannot rename file template: $cause");
+        report->status( $rollback_failed ? 500 : $status );
+        report->add_error( $rollback_failed ? 'Cannot rename template; check old and new files' : $error );
+        return undef;
+    }
+    return 1;
+}
+
+sub api_rename {
+    my ( $self, %args ) = @_;
+    my ( $id, $new_id ) = @args{qw(id new_id)};
+    unless ( defined $id && !ref $id && length $id
+        && defined $new_id && !ref $new_id && ($self->{file_mode} || length($new_id) <= 32)
+        && $new_id =~ m{\A[\p{L}\p{M}\p{N}_-]+(?:/[\p{L}\p{M}\p{N}_-]+)*\z}
+        && $id ne $new_id ) {
+        report->status( 400 );
+        report->add_error('Invalid template path');
+        return undef;
+    }
+    if ( $self->{file_mode} ) {
+        return undef unless $self->_rename_file_template( $id, $new_id );
+        $self->reset_cache;
+        return { success => 1, id => $new_id };
+    }
+    my $dbh = $self->dbh;
+    my $query = 'UPDATE templates SET id = ? WHERE id = ?';
+    $self->log( $query, [ $new_id, $id ] );
+    my $rows = $dbh->do( $query, undef, $new_id, $id );
+    unless ( defined $rows ) {
+        my $error = $dbh->err // 0;
+        my $message = $dbh->errstr // 'Unknown database error';
+        if ( $error == 1062 ) {
+            report->status( 409 );
+            report->add_error('Template path already exists');
+        } else {
+            logger->error("Cannot rename template: $message");
+            report->status( 500 );
+            report->add_error('Cannot rename template');
+        }
+        return undef;
+    }
+    unless ( $rows == 1 ) {
+        report->status( 404 );
+        report->add_error('Template not found');
+        return undef;
+    }
+    $self->reset_cache;
+    return { success => 1, id => $new_id };
 }
 
 sub api_add {
@@ -419,6 +564,7 @@ sub read_dir_recursive {
                     $_=~s/^\.\///;
                     $_=~s/^$dir\///;
                     $_=~s/\.tpl$//;
+                    utf8::decode($_) unless utf8::is_utf8($_);
                     push @files, $_;
                 };
             },
