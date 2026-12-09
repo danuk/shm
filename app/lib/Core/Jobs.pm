@@ -82,14 +82,12 @@ sub job_make_forecasts {
 
     return undef, { error => 'This task must be run under admin' } unless $self->user->authenticated->is_admin;
 
-    my $check_period;
+    my $check_period = '1d';
     my %settings;
     if ( $task ) {
         $settings{days_before_notification} = $task->settings->{days} || $task->settings->{days_before_notification};
         $settings{blocked} = $task->settings->{blocked};
         $check_period = $task->settings->{check_period} || '1d';
-        # Проверяем формат: число + допустимый символ (d=дни, m=месяцы, y=годы, H=часы, M=минуты)
-        $check_period = '1d' unless $check_period =~ /^\d+[dmyHM]$/;
     }
 
     my $spool = get_service('spool');
@@ -98,26 +96,12 @@ sub job_make_forecasts {
     my @affected;
     for my $u ( @$users ) {
 
-        if ( $check_period ) {
-            if ( my $last_check_date = $u->get_settings->{forecast}->{last_check_date} ) {
-                my $next_check_date = add_period( $last_check_date, $check_period );
-                if ( now() lt $next_check_date ) {
-                    $self->logger->info("Пропускаем forecast для " . $u->id . ": следующий forecast разрешен после $next_check_date");
-                    next;
-                }
-            }
-        }
+        next if $self->_should_skip_forecast($u, $check_period);
 
         my $ret = $u->pays->forecast(
             $settings{days_before_notification} ? ( days => $settings{days_before_notification} ) : (),
             $settings{blocked} ? ( blocked => $settings{blocked} ) : (),
         );
-
-        $u->set_settings({
-            forecast => {
-                last_check_date => now(),
-            },
-        });
 
         next unless $ret->{total};
 
@@ -131,6 +115,9 @@ sub job_make_forecasts {
                 method => 'job_make_forecast_event',
                 task_id => $task->id,
             },
+            settings => {
+                check_period => $check_period,
+            },
         );
         $spool->commit;
 
@@ -141,8 +128,37 @@ sub job_make_forecasts {
 
 sub job_make_forecast_event {
     my $self = shift;
-    $self->user->make_event( 'forecast' );
+    my $task = shift;
+    my $user = $self->user;
+
+    return SUCCESS, { msg => 'forecast period has not elapsed' }
+        if $self->_should_skip_forecast($user, $task && $task->settings->{check_period});
+
+    $user->set_settings({
+        forecast => {
+            last_check_date => now(),
+        },
+    });
+    $user->make_event( 'forecast' );
     return SUCCESS, { msg => 'successful' };
+}
+
+sub _should_skip_forecast {
+    my $self = shift;
+    my $user = shift;
+    my $check_period = shift || '1d';
+
+    $check_period = '1d' unless $check_period =~ /^\d+[dmyHM]$/;
+
+    if ( my $last_check_date = $user->get_settings->{forecast}->{last_check_date} ) {
+        my $next_check_date = add_period( $last_check_date, $check_period );
+        if ( now() lt $next_check_date ) {
+            $self->logger->info("Пропускаем forecast для " . $user->id . ": следующий forecast разрешен после $next_check_date");
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 sub job_users {
