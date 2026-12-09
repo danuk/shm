@@ -205,5 +205,63 @@ subtest 'Check ACTIVE -> ACTIVE partial period with allow_partial_period' => sub
     Test::MockTime::restore_time();
 };
 
+subtest 'Skip allow-to-order checks when changing tariff' => sub {
+    my $unavailable_service = get_service('service')->add(
+        name          => 'test unavailable service',
+        category      => 'test-category-1',
+        cost          => 100,
+        allow_to_order => 0,
+    );
+
+    $user->set( balance => 10, credit => 0 );
+
+    my $us = $service->reg( service_id => $service->id );
+
+    is(
+        $us->change( service_id => $unavailable_service->id ),
+        undef,
+        'Change to service unavailable for ordering is denied by default',
+    );
+    is( $us->get_service_id, $service->id, 'Current tariff is unchanged after denial' );
+
+    ok(
+        $us->change(
+            service_id                => $unavailable_service->id,
+            skip_check_allow_to_order => 1,
+        ),
+        'Explicit flag allows change to service unavailable for ordering',
+    );
+    is( $us->get_service_id, $unavailable_service->id, 'Unavailable tariff is selected' );
+};
+
+subtest 'Skip free-service check when changing tariff' => sub {
+    my $free_service = get_service('service')->add(
+        name          => 'test free service',
+        category      => 'test-category-1',
+        cost          => 0,
+        allow_to_order => 1,
+    );
+
+    $user->set( balance => 0, credit => 0 );
+
+    my $us = $service->reg( service_id => $service->id );
+
+    is(
+        $us->change( service_id => $free_service->id ),
+        undef,
+        'Change to free service is denied by default',
+    );
+    is( $us->get_service_id, $service->id, 'Current tariff is unchanged after denial' );
+
+    ok(
+        $us->change(
+            service_id                => $free_service->id,
+            skip_check_allow_to_order => 1,
+        ),
+        'Explicit flag allows change to free service',
+    );
+    is( $us->get_service_id, $free_service->id, 'Free tariff is selected' );
+};
+
 done_testing();
 
