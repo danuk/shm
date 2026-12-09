@@ -593,17 +593,20 @@ sub set_profile_status_by_error {
     my $self = shift;
     my $response = shift;
 
-    my $message = $response->decoded_content;
+    my $code = $response->code;
+    my $body = $response->decoded_content;
     my $status;
 
-    if ( $response->code == 403 && $message =~ /(?:bot was blocked|user is deactivated)/i ) {
-        # пользователь заблокировал бота
+    if ( $code == 403 && $body =~ /(?:bot was blocked|user is deactivated)/i ) {
         $status = 'kicked';
-    } elsif ( $response->code == 400 ) {
-        my $error = decode_json( $message ) || {};
-        # чата не существует: пользователь ещё не запускал этого бота
-        # (например, регистрация через Telegram Login Widget или внешний API)
-        if ( ( $error->{description} // '' ) =~ /chat not found/i ) {
+    } elsif ( $code == 400 || $code == 403 ) {
+        my $error = $body =~ /\A\s*\{/ ? decode_json( $body ) : undef;
+        my $description = ref $error eq 'HASH' ? ( $error->{description} // '' ) : $body;
+
+        if ( $description =~ /\A\s*(?:(?:Bad Request|Forbidden):\s*)?USER_IS_BLOCKED\s*\z/i ) {
+            $status = 'kicked';
+        } elsif ( $code == 400 && ref $error eq 'HASH' && $description =~ /chat not found/i ) {
+            # Чата ещё нет, например после регистрации через Telegram Login Widget.
             $status = 'chat_not_found';
         }
     }
