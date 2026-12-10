@@ -958,6 +958,30 @@ sub change {
         }
     }
 
+    # Запрет смены тарифа клиентом для категорий из config billing.change_deny_categories
+    # (массив или строка через запятую, % — любая подстрока, как в LIKE).
+    # Действует в обе стороны: ни сменить тариф услуги такой категории, ни перевести в неё другую.
+    # Администратору разрешено всё. Нет ключа в конфиге — поведение прежнее.
+    unless ( get_service('user')->authenticated->is_admin ) {
+        my $deny = [];
+        if ( my $config = get_service('config', _id => 'billing') ) {
+            my $v = $config->get_data->{change_deny_categories};
+            $deny = ref $v eq 'ARRAY' ? $v : [ split /\s*,\s*/, ( $v // '' ) ];
+        }
+        my @masks = map { my $re = join '.*', map { quotemeta } split /%/, $_, -1; qr/\A$re\z/ } grep { defined && length } @$deny;
+        if ( @masks ) {
+            for my $category ( $self->category, $service->category ) {
+                next unless defined $category;
+                next unless grep { $category =~ $_ } @masks;
+                logger->warning( sprintf "Denied change of user service %s to service %s: category %s is in change_deny_categories",
+                    $self->id, $args{service_id}, $category );
+                report->status( 403 );
+                report->add_error('Changing the tariff is not allowed for this service');
+                return undef;
+            }
+        }
+    }
+
     $self->set( next => $service->id );
 
     if ( $self->get_status eq STATUS_WAIT_FOR_PAY || $self->get_status eq STATUS_BLOCK ) {
