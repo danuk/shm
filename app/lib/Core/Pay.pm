@@ -212,6 +212,7 @@ sub forecast {
         my $total = $wd_forecast{total};
         my $calc_bonuses = Core::Billing::calc_available_bonuses( $service_next, $bonus, $total );
         if ( $calc_bonuses >= $total ) {
+            $calc_bonuses = $total;
             $total = 0;
         } else {
             $total -= $calc_bonuses;

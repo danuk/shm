@@ -217,6 +217,10 @@ sub _run_forecast {
         },
     );
 
+    if ( $args{second_service} ) {
+        $user_services_data{101} = { %{ $user_services_data{100} }, user_service_id => 101 };
+    }
+
     my $us_list = Test::Forecast::USList->new( \%user_services_data );
 
     my $pay = Test::Forecast::Pay->new(
@@ -226,7 +230,7 @@ sub _run_forecast {
 
     my %ctx = (
         user => $user,
-        us => { 100 => $us },
+        us => { map { $_ => $us } keys %user_services_data },
         services => \%services,
         us_list => $us_list,
         discounts => Test::Forecast::Discounts->new,
@@ -437,6 +441,26 @@ subtest 'next=other uses bonus policy of next service' => sub {
     is( $forecast->{items}[0]{next}{bonus} + 0, 90, 'bonuses are calculated by next service policy' );
     is( $forecast->{items}[0]{next}{total} + 0, 10, 'total reflects full next-service bonus allowance' );
     is( $forecast->{total} + 0, 10, 'final total matches item total without balance adjustment' );
+};
+
+subtest 'unused bonuses carry over to the next service' => sub {
+    my %args = (
+        balance => 0,
+        user_discount => 0,
+        wd_cost => 100,
+        current_cost => 100,
+        second_service => 1,
+    );
+
+    my $forecast = _run_forecast( %args, bonus => 150, limit_bonus_percent => 100 );
+    is( $forecast->{total}, 50, 'only 50 remains to pay for two services costing 100 each' );
+    is( scalar @{ $forecast->{items} }, 1, 'fully covered service is excluded' );
+    is( $forecast->{items}[0]{user_service_id}, 101, 'second service remains' );
+    is( $forecast->{items}[0]{next}{bonus}, 50, 'remaining bonuses applied to second service' );
+
+    $forecast = _run_forecast( %args, bonus => 200 );
+    is( $forecast->{total}, 0, 'without a bonus limit both services are fully covered' );
+    is_deeply( $forecast->{items}, [], 'no services left to pay for' );
 };
 
 done_testing();
