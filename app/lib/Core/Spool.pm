@@ -4,9 +4,8 @@ use v5.14;
 use parent qw/Core::Task Core::Base/;
 use Core::Base;
 use Core::Const;
-use Core::Utils qw( now );
+use Core::Utils qw( now switch_user string_to_utime );
 use Core::Task;
-use Core::Utils;
 use Time::HiRes qw(time);
 
 sub table { return 'spool' };
@@ -180,6 +179,31 @@ sub process_all { # for unit tests
     $self->process_one( $_ ) for @list;
 }
 
+# For queues of one-off tasks, SKIP LOCKED can hand out a later task first.
+# Use a non-locking read so the running task remains visible until commit.
+sub user_queue_delay {
+    my $self = shift;
+    my $first = $self->event->{wait_for_user_tasks_since} or return 0;
+    return 0 unless $self->get_queue_id && !ref( $first ) && $first =~ /\A[1-9][0-9]*\z/ && $first < $self->id;
+
+    my ( $pending ) = $self->_list(
+        fields => 'id, executed, `delayed`',
+        where => {
+            id => { -between => [ $first, $self->id - 1 ] },
+            queue_id => $self->get_queue_id,
+            user_id => $self->get_user_id,
+            status => { -not_in => [ TASK_STUCK, TASK_PAUSED ] },
+        },
+        order => [ id => 'ASC' ],
+        limit => 1,
+    );
+    return 0 unless $pending;
+    # A scheduled retry already has a deadline. Polling it can starve other users.
+    return 1 unless $pending->{executed} && $pending->{delayed};
+    my $remaining = string_to_utime( $pending->{executed} ) + $pending->{delayed} - int(time);
+    return $remaining > 0 ? $remaining : 1;
+}
+
 sub process_one { # for spool.pl
     my $self = shift;
     my $task = shift;
@@ -202,6 +226,15 @@ sub process_one { # for spool.pl
         return $spool;
     }
     switch_user( $task->{user_id } );
+
+    if ( my $delay = $spool->user_queue_delay ) {
+        $spool->finish_task(
+            status => TASK_DELAYED,
+            delayed => $delay,
+            response => { msg => 'Earlier task for this user is pending' },
+        );
+        return $spool;
+    }
 
     if ( my $usi = $task->{settings}->{user_service_id} ) {
         my $us = get_service('us', _id => $usi );

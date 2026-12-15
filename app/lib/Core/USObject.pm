@@ -244,13 +244,14 @@ sub delete {
         @_,
     );
 
+    $self->_lock_for_billing or return undef;
     unless ( $self->can_delete( allow_delete_active => $args{force} ) ) {
         $self->srv('report')->add_error( "Can't delete service with status: " . $self->get_status );
         return undef;
     }
 
     $self->make_expired;
-    $self->touch( EVENT_REMOVE );
+    $self->_touch( EVENT_REMOVE );
 
     return scalar $self->get;
 }
@@ -408,8 +409,60 @@ sub billing {
     return "Simpler";
 }
 
+# The owner and root are locked. Check every record the recursive payment
+# will touch before spending anything. A broken tree cannot be fixed by retry.
+sub lock_billing_dependencies {
+    my ( $self, $seen ) = @_;
+    return undef if $seen->{ $self->id }++;
+    if ( $self->get_withdraw_id ) {
+        my $wd = $self->withdraw or return undef;
+        return FAIL unless $wd->lock();
+        return undef unless $wd->get_user_id == $self->get_user_id && $wd->get_user_service_id == $self->id;
+
+        # prolongate can switch to an existing period and update its end date.
+        if ( $wd->paid && $self->has_expired && !$self->get_next ) {
+            if ( my %row = $wd->next ) {
+                my $next = $self->srv('wd', _id => $row{withdraw_id}, usi => $self->id ) or return undef;
+                return FAIL unless $next->lock();
+                return undef unless $next->get_user_id == $self->get_user_id && $next->get_user_service_id == $self->id;
+            }
+        }
+    }
+    for my $child ( @{ $self->children } ) {
+        my $us = $self->id( $child->id ) or return undef;
+        return FAIL unless $us->lock();
+        return undef unless $us->get_user_id == $self->get_user_id;
+        my $status = $us->lock_billing_dependencies( $seen );
+        return $status unless $status;
+    }
+    return SUCCESS;
+}
+
+sub _lock_for_billing {
+    my $self = shift;
+    my $user = Core::Billing::lock_user( $self->user ) or return undef;
+    if ( $self->lock() && $self->get_user_id == $user->id ) {
+        my $status = $self->lock_billing_dependencies;
+        return $user if $status;
+        unless ( defined $status ) {
+            report->add_error('Invalid service or withdrawal');
+            return undef;
+        }
+    }
+    report->status( 408 );
+    report->add_error('User service or withdrawal is locked');
+    return undef;
+}
+
 # Просмотр/обработка услуг
 sub touch {
+    my $self = shift;
+    $self->_lock_for_billing or return undef;
+    return $self->_touch( @_ );
+}
+
+# The caller has already locked the profile and service.
+sub _touch {
     my $self = shift;
     my $e = shift || EVENT_PROLONGATE;
     my %args = (
@@ -425,7 +478,7 @@ sub touch_api {
     my $self = shift;
     my $e = shift || EVENT_PROLONGATE;
 
-    $self->touch( $e );
+    $self->touch( $e ) or return undef;
     return scalar $self->get;
 }
 
@@ -811,9 +864,10 @@ sub block_force {
         get_smart_args( @_ ),
     );
 
+    $self->_lock_for_billing or return undef;
     if ( $self->get_status eq STATUS_ACTIVE ) {
         $self->set( auto_bill => int $args{auto_bill} ) if defined $args{auto_bill};
-        $self->touch( EVENT_BLOCK_FORCE );
+        $self->_touch( EVENT_BLOCK_FORCE );
     }
 
     return scalar $self->get;
@@ -828,6 +882,9 @@ sub activate_force {
         get_smart_args( @_ ),
     );
 
+    my $user = $self->_lock_for_billing or return undef;
+    local get_service('config')->local->{user_id} = $user->id;
+
     if ($self->get_status eq STATUS_BLOCK) {
         $self->set( auto_bill => int $args{auto_bill} ) if defined $args{auto_bill};
 
@@ -838,7 +895,7 @@ sub activate_force {
                 return;
             }
         }
-        $self->touch( EVENT_ACTIVATE_FORCE );
+        $self->_touch( EVENT_ACTIVATE_FORCE );
     }
 
     return scalar $self->get;
@@ -1010,6 +1067,9 @@ sub change {
         return undef;
     }
 
+    my $user = $self->_lock_for_billing or return undef;
+    local get_service('config')->local->{user_id} = $user->id;
+
     # Смена тарифа на бесплатный доступна только администратору. Иначе клиент
     # переключается на бесплатную услугу (в том числе из статуса BLOCK) и
     # пользуется ей бесконечно: order_only_once тут не помогает, эта проверка
@@ -1049,7 +1109,7 @@ sub change {
         return undef;
     }
 
-    $self->touch( EVENT_PROLONGATE, %args );
+    $self->_touch( EVENT_PROLONGATE, %args );
     return 1;
 }
 
@@ -1071,20 +1131,18 @@ sub create {
         return undef;
     }
 
-    unless ( get_service('user')->authenticated->is_admin ) {
-        if ( $args{check_allow_to_order} ) {
-            unless ( $service->price_list_check_allow_to_order ) {
-                report->status( 403 );
-                report->add_error('The service is prohibited for registration' );
-                return undef;
-            }
-        }
+    # Eligibility and existing orders must be checked under the same lock as payment.
+    my $user = Core::Billing::lock_user( $self->user, $args{user_id} ) or return undef;
+
+    if ( $args{check_allow_to_order} && !$user->authenticated->is_admin
+            && !$service->price_list_check_allow_to_order ) {
+        report->status( 403 );
+        report->add_error('The service is prohibited for registration' );
+        return undef;
     }
 
-    my $us;
-
     if ( $args{check_exists} || $args{check_exists_unpaid} || $args{check_category} ) {
-        my ( $list ) = $self->list(
+        my ( $list ) = $user->us->list(
             where => {
                 $args{check_exists_unpaid} ? ( status => STATUS_WAIT_FOR_PAY ) : (),
                 -OR => [
@@ -1096,30 +1154,21 @@ sub create {
             parent => undef,
             limit => 1,
         );
-        if ( $list ) {
-            $us = $self->id( $list->{user_service_id} );
-        }
+        return $user->us( $list->{user_service_id} ) if $list;
     }
 
-    unless ( $us ) {
-        switch_user( $self->user_id );
-        $us = create_service( %args );
-
-        if ( $us->get_expire && $args{end_date} ) {
-            $us->set( expire => $args{end_date} );
-        }
+    switch_user( $self->user_id );
+    my $us = Core::Billing::create_service_locked( $user, %args ) or return undef;
+    if ( $us->get_expire && $args{end_date} ) {
+        $us->set( expire => $args{end_date} );
     }
-
     return $us;
 }
 
 sub create_for_api {
     my $self = shift;
 
-    my $us = $self->create( @_ );
-    unless ($us) {
-        return undef;
-    }
+    my $us = $self->create( @_ ) or return undef;
 
     my ( $ret ) = get_service('UserService')->list_for_api(
         usi => $us->id,
@@ -1140,7 +1189,7 @@ sub create_for_api_safe {
     my $us = $self->create_for_api(
         service_id => $args{service_id},
         check_allow_to_order => 1,
-    );
+    ) or return undef;
 
     $self = $self->id( $us->{user_service_id} );
 
@@ -1199,15 +1248,16 @@ sub recalc {
         return;
     }
 
+    my $user = $self->_lock_for_billing or return undef;
+    local get_service('config')->local->{user_id} = $user->id;
     return if $self->get_status eq STATUS_REMOVED;
 
     if ( my $wd = $self->withdraw ) {
         return unless $wd->unpaid;
-        switch_user( $self->get_user_id );
         my %new_wd = Core::Billing::calc_withdraw( $self->billing, $self->service->get, %args );
         delete @new_wd{ qw/ withdraw_id create_date end_date withdraw_date user_id service_id user_service_id/ };
         $wd->set( %new_wd );
-        $self->touch();
+        $self->_touch();
     }
 
     return;

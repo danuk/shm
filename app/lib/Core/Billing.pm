@@ -35,12 +35,37 @@ sub awaiting_payment {
     return 0;
 }
 
-sub create_service {
-    my %args = (
-        service_id => undef,
-        @_,
-    );
+sub lock_user {
+    my ( $user, $user_id ) = @_;
 
+    if ( $user_id && $user->authenticated->is_admin ) {
+        $user = get_service('user', _id => $user_id );
+        unless ( $user ) {
+            get_service('report')->add_error('User not found');
+            return undef;
+        }
+    }
+
+    return $user if $user->lock( timeout => 3 );
+
+    my $report = get_service('report');
+    $report->status( 408 );
+    $report->add_error('User is locked');
+    return undef;
+}
+
+sub create_service {
+    my %args = @_;
+    my $user = lock_user( get_service('user'), $args{user_id} ) or return undef;
+    return create_service_locked( $user, %args );
+}
+
+sub create_service_locked {
+    my $user = shift;
+    my %args = @_;
+
+    # Use the same owner for pricing and all children of an admin order.
+    local get_service('config')->local->{user_id} = $user->id;
     my $us = create_service_recursive( %args ) || return undef;
 
     return $us->get_auto_bill ? process_service_recursive( $us, EVENT_CREATE ) : $us;
