@@ -433,13 +433,13 @@ sub reg_api_safe {
 
     my $api_config = cfg('api');
     my $allow_user_register_api = $api_config->{allow_user_register} // 1;
-    unless ( $allow_user_register_api ) {
+    my $email_required = $api_config->{allow_user_register_email};
+    unless ( $allow_user_register_api || $email_required ) {
         report->status( 403 );
         report->add_error("Registration of new users is prohibited");
         return undef;
     }
 
-    my $email_required = $api_config->{allow_user_register_email};
     my $email_validation = $api_config->{register_email_validation} || 'code';
     return undef unless $self->_reg_api_validate_email( \%args, $email_required, $email_validation );
 
@@ -458,7 +458,8 @@ sub reg_api_safe {
         }
     }
 
-    if ( $args{login} && $self->check_exists_logins( login => $args{login} ) ) {
+    # With registration disabled, only verify an existing account using its password.
+    if ( !$allow_user_register_api || ( $args{login} && $self->check_exists_logins( login => $args{login} ) ) ) {
         return $self->_reg_api_existing_email( \%args, $email_validation ) if $email_required;
         report->status( 409 );
         report->add_error('Login already in use');
