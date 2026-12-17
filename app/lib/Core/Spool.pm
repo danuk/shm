@@ -180,12 +180,104 @@ sub process_all { # for unit tests
     $self->process_one( $_ ) for @list;
 }
 
+our $WORKER_V2 = 0;
+
+# Fresh nonlocking candidate lookup, then lock one row
+# and reserve one admission slot before executing the task.
+sub _shm_reserve_queue {
+    my ($self, $db, $queue) = @_;
+    return 1 unless defined $queue;
+    my $lock_expr = "CONCAT('shmspool.', LEFT(SHA2(DATABASE(),256),24), '.', ?)";
+    my ($locked) = $db->selectrow_array(
+        "SELECT GET_LOCK($lock_expr, 0)", undef, $queue);
+    return 0 unless $locked;
+    my $ok = 0;
+    my $done = eval {
+        my $q = $db->selectrow_hashref(q{
+            SELECT q.rate_limit,
+                   (g.next_at IS NULL OR g.next_at <= NOW(6)) AS slot_open
+            FROM spool_queues q
+            LEFT JOIN shm_spool_dispatch_gate g ON g.queue_id = q.id
+            WHERE q.id = ? AND q.status = 'active'
+        }, undef, $queue);
+        if ($q && !defined($q->{rate_limit})) {
+            $ok = 1;
+        } elsif ($q && $q->{rate_limit} > 0 && $q->{slot_open}) {
+            $db->do(q{
+                INSERT INTO shm_spool_dispatch_gate (queue_id, next_at)
+                VALUES (?, TIMESTAMPADD(MICROSECOND, CEILING(1000000.0 / ?), NOW(6)))
+                ON DUPLICATE KEY UPDATE next_at =
+                    TIMESTAMPADD(MICROSECOND, CEILING(1000000.0 / ?), NOW(6))
+            }, undef, $queue, $q->{rate_limit}, $q->{rate_limit});
+            $ok = 1;
+        }
+        1;
+    };
+    my $err = $@;
+    my ($released) = $db->selectrow_array(
+        "SELECT RELEASE_LOCK($lock_expr)", undef, $queue);
+    die "SHM dispatch gate: unable to release lock" unless $released;
+    die $err unless $done;
+    return $ok;
+}
+
+sub _shm_dispatch_one {
+    my $self = shift;
+    my $db = $self->dbh_auto_commit;
+    local $db->{RaiseError} = 1;
+    my $stamp = now;
+    my $queues = $db->selectcol_arrayref(q{
+        SELECT q.id
+        FROM spool_queues q
+        LEFT JOIN shm_spool_dispatch_gate g ON g.queue_id = q.id
+        WHERE q.status = 'active'
+          AND (q.rate_limit IS NULL OR
+               (q.rate_limit > 0 AND (g.next_at IS NULL OR g.next_at <= NOW(6))))
+          AND EXISTS (SELECT 1 FROM spool s WHERE s.queue_id = q.id)
+    });
+    my @candidates;
+    for my $qid (undef, @$queues) {
+        my $rows = $db->selectall_arrayref(q{
+            SELECT id, prio, queue_id FROM spool FORCE INDEX (idx_shm_spool_dispatch)
+            WHERE queue_id <=> ?
+              AND status NOT IN (?,?)
+              AND (executed IS NULL OR executed < ? - INTERVAL `delayed` SECOND)
+            ORDER BY prio ASC, id ASC LIMIT 32
+        }, {Slice => {}}, $qid, TASK_STUCK, TASK_PAUSED, $stamp);
+        push @candidates, @$rows;
+    }
+    for my $candidate (sort {
+        $a->{prio} <=> $b->{prio} || $a->{id} <=> $b->{id}
+    } @candidates) {
+        # The real claim is a current locking read of one PRIMARY KEY.
+        my $rows = $self->query(q{
+            SELECT * FROM spool FORCE INDEX (PRIMARY)
+            WHERE id = ? AND queue_id <=> ?
+              AND status NOT IN (?,?)
+              AND (executed IS NULL OR executed < ? - INTERVAL `delayed` SECOND)
+            LIMIT 1 FOR UPDATE SKIP LOCKED
+        }, $candidate->{id}, $candidate->{queue_id},
+           TASK_STUCK, TASK_PAUSED, $stamp);
+        next unless @$rows;
+        my $task = $rows->[0];
+        # On rejection, return to spool.pl so its normal commit releases the row.
+        return undef unless $self->_shm_reserve_queue($db, $task->{queue_id});
+        $self->convert_sql_structure_data($task);
+        return $task;
+    }
+    return undef;
+}
+
 sub process_one { # for spool.pl
     my $self = shift;
     my $task = shift;
 
     unless ( $task ) {
-       ( $task ) = $self->list_for_all_users( limit => 1 );
+        if ($WORKER_V2) {
+            $task = $self->_shm_dispatch_one();
+        } else {
+            ( $task ) = $self->list_for_all_users( limit => 1 );
+        }
     }
     return undef unless $task;
 
@@ -295,6 +387,18 @@ sub queue {
     return get_service('SpoolQueue', _id => $queue_id );
 }
 
+# Save the queue accounting event in the same transaction as the task.
+sub _shm_enqueue_queue_event {
+    my ($self, $queue, $status, $terminal) = @_;
+    return $queue->on_task_finish($status, is_terminal => $terminal) unless $WORKER_V2;
+    my $qid = $queue->id;
+    return $self->do(q{
+        INSERT INTO shm_spool_accounting_outbox
+           (event_type, queue_id, task_status, is_terminal, event_at)
+        VALUES ('queue', ?, ?, ?, NOW(6))
+    }, $qid, $status, $terminal ? 1 : 0);
+}
+
 sub finish_task {
     my $self = shift;
     my %args = (
@@ -315,7 +419,7 @@ sub finish_task {
               $args{status} eq TASK_STUCK ||
               $args{status} eq TASK_SKIPPED
         ) ? 1 : 0;
-        $queue->on_task_finish( $args{status}, is_terminal => $is_terminal );
+        $self->_shm_enqueue_queue_event( $queue, $args{status}, $is_terminal );
     }
 
     if ( $args{status} eq TASK_SUCCESS || $args{status} eq TASK_SKIPPED ) {
@@ -364,8 +468,8 @@ sub retry_task {
     $self->write_history;
 
     if ( my $queue = $self->queue ) {
-        $queue->on_task_finish( TASK_FAIL ) if $args{status} eq TASK_FAIL;
-        $queue->on_task_finish( TASK_DELAYED ) if $delayed;
+        $self->_shm_enqueue_queue_event( $queue, TASK_FAIL, 0 ) if $args{status} eq TASK_FAIL;
+        $self->_shm_enqueue_queue_event( $queue, TASK_DELAYED, 0 ) if $delayed;
     }
 }
 
