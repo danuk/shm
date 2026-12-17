@@ -2,6 +2,7 @@
 
 use v5.14;
 use SHM;
+use Time::HiRes ();
 use Core::System::ServiceManager qw( get_service unregister_all );
 use Try::Tiny;
 use Core::Const;
@@ -35,6 +36,14 @@ say "SHM spool started at: " . localtime;
 
 my $spool = get_service('spool');
 
+# Opt-in until the new dispatch and accounting paths are integration-tested.
+my $worker_v2 = ($ENV{SHM_SPOOL_V2} // '') eq '1';
+if ($worker_v2) {
+    get_service('statistics');
+    $Core::Spool::WORKER_V2 = 1;
+    $Core::Statistics::WORKER_V2 = 1;
+}
+
 for (;;) {
     my $task_exists = 0;
     do {
@@ -62,6 +71,12 @@ for (;;) {
             }
         };
         $user->commit;
+        if ($worker_v2) {
+            # Keep accounting failures outside the delivery retry path.
+            my $flushed = eval { get_service('statistics')->shm_flush_outbox() };
+            warn "SHM outbox: $@" if $@;
+            $last_task_time = time() if $flushed;
+        }
         unregister_all();
     } while defined $task;
 
@@ -77,7 +92,7 @@ for (;;) {
                 undef, 10 + $random_factor
             );
         } else {
-            sleep 1;
+            $worker_v2 ? Time::HiRes::sleep(0.020 + rand(0.030)) : sleep 1;
         }
     }
 }
