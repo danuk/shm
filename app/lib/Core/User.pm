@@ -505,6 +505,16 @@ sub passwd_reset_request {
         return { msg => 'Successful' };
     }
 
+    # SECURITY: the reset token must only ever be delivered to an email that
+    # already belongs to the resolved account, never to an arbitrary
+    # client-supplied $args{email}. Otherwise anyone could request a reset with
+    # login=<victim>&email=<attacker> and receive the victim's token.
+    my $to_email = $self->email;
+    unless ( $to_email && is_email( $to_email ) ) {
+        # No trusted address on the account: do not send anything.
+        return { msg => 'Successful' };
+    }
+
     my $token = passgen( 35 );
     my $expires = time() + 3600;
 
@@ -520,7 +530,7 @@ sub passwd_reset_request {
         token => $token,
         link => $link || '',
         url => $url || '',
-        email => $args{email} || '',
+        email => $to_email,
         project_name => $project_name,
     );
 
@@ -535,7 +545,7 @@ sub passwd_reset_request {
     );
 
     $self->send_mail_message(
-        to => $args{email},
+        to => $to_email,
         subject => $subject,
         message => $message,
     );
