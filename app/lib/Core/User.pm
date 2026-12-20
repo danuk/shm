@@ -451,6 +451,9 @@ sub set_bonus {
 
     return undef if !$args{bonus} || $args{bonus} == 0;
 
+    # Billing locks the owner before updating shared bonus statistics.
+    # A concurrent credit must wait for the owner in the same order.
+    $self->reload( extra => 'FOR UPDATE' ) or return undef;
     my $bonus_id = $self->bonus->add( %args );
 
     $self->set_balance( bonus => $args{bonus} );

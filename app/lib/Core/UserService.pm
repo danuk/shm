@@ -344,6 +344,8 @@ sub domains {
 sub activate_services {
     my $self = shift;
 
+    my $user = $self->user;
+    return FAIL, { error => 'User is locked' } unless $user->lock();
     return FAIL, { error => 'Некоторые услуги в статусе: "PROGRESS", ждем...' } if $self->has_services_progress;
 
     my @list = $self->list(
@@ -357,25 +359,21 @@ sub activate_services {
         order => [ user_service_id => 'ASC' ],
     );
 
-    my @locked_services;
-
     for ( @list ) {
-        my $us = get_service('USObject', _id => $_->{user_service_id});
+        my $us = $user->us( $_->{user_service_id} );
+        next unless $us;
         unless ( $us->lock() ) {
-            push @locked_services, $_->{user_service_id};
-            next;
+            return FAIL, { error => sprintf("locked services: [%s]", $_->{user_service_id}) };
         }
-        $us->touch;
+        next unless $us->get_user_id == $user->id && $us->get_auto_bill
+            && ( $us->get_status eq STATUS_BLOCK || $us->get_status eq STATUS_WAIT_FOR_PAY );
+        my $status = $us->lock_billing_dependencies;
+        return $status, { error => 'Cannot lock service dependencies' } unless $status;
+        $us->_touch;
     }
 
-    if ( scalar @locked_services ) {
-        return FAIL, {
-            error =>  sprintf("locked services: [%s]", (join ",", @locked_services )),
-        }
-    } else {
-        return SUCCESS, {
-            msg => sprintf("affected services: [%s]", (join ",", map $_->{user_service_id}, @list)),
-        }
+    return SUCCESS, {
+        msg => sprintf("affected services: [%s]", (join ",", map $_->{user_service_id}, @list)),
     }
 }
 

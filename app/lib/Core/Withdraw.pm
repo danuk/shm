@@ -234,6 +234,9 @@ sub api_set {
         return \%args;
     }
 
+    $us->_lock_for_billing or return undef;
+    # Billing reads the service-scoped instance, which may differ from the API object.
+    $self = $us->withdraw if $us->get_withdraw_id == $self->id;
     if ( $us->get_withdraw_id != $self->id && $us->get_expire ) {
         get_service('report')->add_error( "This item cannot be edited because it is from the past" );
         return \%args;
@@ -271,7 +274,7 @@ sub api_set {
     }
 
     my $ret = $self->set( %new_wd );
-    $us->touch;
+    $us->_touch;
 
     return scalar $self->get;
 }

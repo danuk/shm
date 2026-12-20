@@ -28,6 +28,8 @@ sub job_prolongate {
         $settings{rate_limit} ? ( rate_limit => $settings{rate_limit} ) : (),
     );
 
+    # list_expired_services orders by user_id, then user_service_id.
+    my ( $user_id, $first_task_id );
     for ( @arr ) {
         say sprintf("%d %d %s %s",
             $_->{user_id},
@@ -38,7 +40,11 @@ sub job_prolongate {
 
         delete $_->{settings}; # do not save settings into event
 
-        $spool->add(
+        if ( !defined $user_id || $user_id != $_->{user_id} ) {
+            $user_id = $_->{user_id};
+            $first_task_id = undef;
+        }
+        my $id = $spool->add(
             user_id => $_->{user_id},
             prio => 50,
             queue_id => $queue_id,
@@ -48,11 +54,11 @@ sub job_prolongate {
                 kind => 'Jobs',
                 method => 'job_prolongate_event',
                 task_id => $task->id,
+                $first_task_id ? ( wait_for_user_tasks_since => $first_task_id ) : (),
             },
-            settings => {
-                %{ $_ },
-            },
+            settings => $_,
         );
+        $first_task_id //= $id;
     }
 
     return SUCCESS, { msg => 'Задачи созданы', queue_id => $queue_id };
@@ -66,11 +72,18 @@ sub job_prolongate_event {
         return undef, { error => 'No user_service_id in settings' };
     }
 
-    my $us = $self->user->us->id( $task->settings->{user_service_id} );
-    unless ( $us->lock() ) {
-        return FAIL, { error => 'UserService is locked' };
-    }
-    $us->touch;
+    my $user = $self->user;
+    return FAIL, { error => 'User is locked' } unless $user->lock();
+    my $us = $user->us( $task->settings->{user_service_id} );
+    return SKIP, { msg => 'Service no longer exists' } unless $us;
+    return FAIL, { error => 'UserService is locked' } unless $us->lock();
+    return SKIP, { msg => 'Service no longer due for renewal' }
+        unless $us->get_user_id == $user->id && $us->get_auto_bill
+            && $us->get_status eq STATUS_ACTIVE && $us->has_expired;
+
+    my $status = $us->lock_billing_dependencies;
+    return $status, { error => 'Cannot lock service dependencies' } unless $status;
+    $us->_touch;
 
     return SUCCESS, { msg => sprintf("Услуга продлена (us_id=%d)", $us->id) };
 }
