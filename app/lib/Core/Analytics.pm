@@ -7,6 +7,8 @@ use Core::Base;
 use Core::Const;
 use Core::Utils qw(now decode_json round);
 
+use constant ANALYTICS_CACHE_VERSION => 2;
+
 sub table { return 'users' };
 
 sub structure {
@@ -16,6 +18,15 @@ sub structure {
             key => 1,
         },
     };
+}
+
+# Фильтр периода для счётчиков отчёта, включая сегодняшний день.
+sub _period_filter {
+    my ($column, $months) = @_;
+    my $end = "$column < CURDATE() + INTERVAL 1 DAY";
+    return ("$column >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND $end") if $months == -1;
+    return '1 = 1' if $months <= 0;
+    return ("$column >= DATE_SUB(CURDATE(), INTERVAL ? MONTH) AND $end", $months);
 }
 
 # === ФИНАНСОВЫЙ АНАЛИЗ ===
@@ -56,7 +67,7 @@ sub revenue {
     }
 
     unless ($args{no_cache}) {
-        if (my $cached = $self->cache->get($cache_key)) {
+        if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
     }
@@ -69,8 +80,12 @@ sub revenue {
         push @params, $args{start_date};
     }
     if ($args{end_date}) {
-        $where_date .= ' AND date <= ?';
+        $where_date .= ($args{months} // 0) == -1
+            ? ' AND date < DATE_ADD(?, INTERVAL 1 DAY)'
+            : ' AND date <= ?';
         push @params, $args{end_date};
+    } elsif (($args{months} // 0) > 0) {
+        $where_date .= ' AND date < CURDATE() + INTERVAL 1 DAY';
     }
 
     my ($total_revenue, $payments_count, $avg_payment) = $self->dbh->selectrow_array("
@@ -121,6 +136,7 @@ sub revenue_by_month {
                 COUNT(*) as count
             FROM pays_history
             WHERE date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                AND date < CURDATE() + INTERVAL 1 DAY
                 AND money > 0
                 AND pay_system_id != 'manual'
             GROUP BY DATE_FORMAT(date, '%Y-%m')
@@ -137,6 +153,7 @@ sub revenue_by_month {
                 COUNT(*) as count
             FROM pays_history
             WHERE date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                AND date < CURDATE() + INTERVAL 1 DAY
                 AND money > 0
                 AND pay_system_id != 'manual'
             GROUP BY DATE_FORMAT(date, '%Y-%m')
@@ -156,6 +173,7 @@ sub revenue_by_day {
     my $self = shift;
     my %args = (
         days => 30,
+        calendar_month => 0,
         current_month => 0,  # если 1, то берем данные с 1 числа текущего месяца
         no_cache => 0,
         @_,
@@ -163,9 +181,9 @@ sub revenue_by_day {
 
     my $cache_key = $args{current_month}
         ? 'analytics_revenue_by_day_current_month'
-        : sprintf('analytics_revenue_by_day_%d', $args{days});
+        : $args{calendar_month} ? undef : sprintf('analytics_revenue_by_day_%d', $args{days});
 
-    unless ($args{no_cache}) {
+    if (defined $cache_key && !$args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
@@ -180,6 +198,7 @@ sub revenue_by_day {
                 COUNT(*) as count
             FROM pays_history
             WHERE date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                AND date < CURDATE() + INTERVAL 1 DAY
                 AND money > 0
                 AND pay_system_id != 'manual'
             GROUP BY DATE_FORMAT(date, '%Y-%m-%d')
@@ -187,19 +206,21 @@ sub revenue_by_day {
         ";
         @params = ();
     } else {
+        my $interval_unit = $args{calendar_month} ? 'MONTH' : 'DAY';
+        my $end_filter = $args{calendar_month} ? ' AND date < CURDATE() + INTERVAL 1 DAY' : '';
         $sql = "
             SELECT
                 DATE_FORMAT(date, '%Y-%m-%d') as day,
                 ROUND(IFNULL(SUM(money), 0), 2) as revenue,
                 COUNT(*) as count
             FROM pays_history
-            WHERE date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+            WHERE date >= DATE_SUB(CURDATE(), INTERVAL ? $interval_unit)$end_filter
                 AND money > 0
                 AND pay_system_id != 'manual'
             GROUP BY DATE_FORMAT(date, '%Y-%m-%d')
             ORDER BY day ASC
         ";
-        @params = ($args{days});
+        @params = ($args{calendar_month} ? 1 : $args{days});
     }
 
     my $rows = $self->dbh->selectall_arrayref($sql, {Slice => {}}, @params);
@@ -210,7 +231,7 @@ sub revenue_by_day {
         $row->{count} = int($row->{count} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 1800);
+    $self->cache->set_json($cache_key, $rows, 1800) if defined $cache_key;
     return $rows;
 }
 
@@ -250,7 +271,7 @@ sub revenue_by_week {
         WHERE date >= ?
             AND money > 0
             AND pay_system_id != 'manual'
-        GROUP BY YEAR(date), WEEK(date, 1)
+        GROUP BY week
         ORDER BY week ASC
     ", {Slice => {}}, $start_date) || [];
 
@@ -315,8 +336,12 @@ sub service_profitability {
         push @params, $args{start_date};
     }
     if ($args{end_date}) {
-        $where_date .= ' AND wd.withdraw_date <= ?';
+        $where_date .= ($args{months} // 0) == -1
+            ? ' AND wd.withdraw_date < DATE_ADD(?, INTERVAL 1 DAY)'
+            : ' AND wd.withdraw_date <= ?';
         push @params, $args{end_date};
+    } elsif (($args{months} // 0) > 0) {
+        $where_date .= ' AND wd.withdraw_date < CURDATE() + INTERVAL 1 DAY';
     }
     push @params, $args{limit};
 
@@ -328,9 +353,9 @@ sub service_profitability {
             s.cost as base_cost,
             COUNT(DISTINCT wd.withdraw_id) as sales_count,
             COUNT(DISTINCT wd.user_id) as unique_buyers,
-            SUM(wd.total) as total_revenue,
+            SUM(wd.total + wd.bonus) as total_revenue,
             SUM(wd.bonus) as bonuses_used,
-            SUM(wd.total) - SUM(wd.bonus) as net_revenue,
+            SUM(wd.total) as net_revenue,
             AVG(wd.total) as avg_sale,
             AVG(wd.discount) as avg_discount
         FROM withdraw_history wd
@@ -354,14 +379,20 @@ sub top_clients {
         @_,
     );
 
+    my $months = $args{months} // 0;
+    my $period_top = $months == -1 || $months > 0;
+    # Топ за период кешируется в общем отчёте.
     my $cache_key = sprintf('analytics_top_clients_%d', $args{limit});
 
-    unless ($args{no_cache}) {
+    unless ($period_top || $args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
     }
 
+    my ($where_payment, @payment_params) = _period_filter('date', $months);
+    my ($where_charge, @charge_params) = _period_filter('withdraw_date', $months);
+    my $require_payment = $period_top ? 'AND p.user_id IS NOT NULL' : '';
     my $rows = $self->dbh->selectall_arrayref("
         SELECT
             u.user_id,
@@ -378,12 +409,12 @@ sub top_clients {
         FROM users u
         LEFT JOIN (
             SELECT user_id, SUM(money) as total_payments, COUNT(*) as payments_count
-            FROM pays_history WHERE money > 0 AND pay_system_id != 'manual'
+            FROM pays_history WHERE money > 0 AND pay_system_id != 'manual' AND $where_payment
             GROUP BY user_id
         ) p ON u.user_id = p.user_id
         LEFT JOIN (
             SELECT user_id, SUM(total) as total_spent, COUNT(DISTINCT service_id) as services_count
-            FROM withdraw_history WHERE withdraw_date IS NOT NULL
+            FROM withdraw_history WHERE withdraw_date IS NOT NULL AND $where_charge
             GROUP BY user_id
         ) w ON u.user_id = w.user_id
         LEFT JOIN (
@@ -391,12 +422,12 @@ sub top_clients {
             FROM user_services WHERE status = 'ACTIVE'
             GROUP BY user_id
         ) active_us ON u.user_id = active_us.user_id
-        WHERE u.block = 0
+        WHERE u.block = 0 $require_payment
         ORDER BY total_payments DESC
         LIMIT ?
-    ", {Slice => {}}, $args{limit});
+    ", {Slice => {}}, @payment_params, @charge_params, $args{limit});
 
-    $self->cache->set_json($cache_key, $rows, 3600);
+    $self->cache->set_json($cache_key, $rows, 3600) unless $period_top;
     return $rows;
 }
 
@@ -409,14 +440,19 @@ sub top_partners {
         @_,
     );
 
+    my $months = $args{months} // 0;
+    my $period_top = $months == -1 || $months > 0;
+    # Топ за период кешируется в общем отчёте.
     my $cache_key = sprintf('analytics_top_partners_%d', $args{limit});
 
-    unless ($args{no_cache}) {
+    unless ($period_top || $args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
     }
 
+    my ($where_bonus, @bonus_params) = _period_filter('date', $months);
+    my $require_bonus = $period_top ? 'AND b.earnings_count > 0' : '';
     my $rows = $self->dbh->selectall_arrayref("
         SELECT
             u.user_id,
@@ -446,14 +482,16 @@ sub top_partners {
                 SUM(CASE WHEN bonus > 0 AND JSON_EXTRACT(comment, '\$.from_user_id') IS NOT NULL THEN bonus ELSE 0 END) as total_earned,
                 COUNT(CASE WHEN bonus > 0 AND JSON_EXTRACT(comment, '\$.from_user_id') IS NOT NULL THEN 1 END) as earnings_count
             FROM bonus_history
+            WHERE $where_bonus
             GROUP BY user_id
         ) b ON u.user_id = b.user_id
-        WHERE u.block = 0
+        WHERE u.block = 0 $require_bonus
         ORDER BY total_earned_bonuses DESC, referrals_count DESC
         LIMIT ?
-    ", {Slice => {}}, $args{limit});
+    ", {Slice => {}}, @bonus_params, $args{limit});
 
     # Дополняем информацией о платящих рефералах
+    my ($where_payment, @payment_params) = _period_filter('p.date', $months);
     for my $row (@$rows) {
         my ($paying, $revenue) = $self->dbh->selectrow_array("
             SELECT
@@ -461,8 +499,8 @@ sub top_partners {
                 IFNULL(SUM(p.money), 0) as referrals_revenue
             FROM pays_history p
             INNER JOIN users u ON p.user_id = u.user_id
-            WHERE u.partner_id = ? AND p.money > 0
-        ", undef, $row->{user_id});
+            WHERE u.partner_id = ? AND p.money > 0 AND $where_payment
+        ", undef, $row->{user_id}, @payment_params);
 
         $row->{paying_referrals} = $paying || 0;
         $row->{referrals_revenue} = round($revenue || 0);
@@ -470,7 +508,7 @@ sub top_partners {
         $row->{current_bonus} = round($row->{current_bonus} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 3600);
+    $self->cache->set_json($cache_key, $rows, 3600) unless $period_top;
     return $rows;
 }
 
@@ -534,23 +572,27 @@ sub renewal_metrics {
 
     my ($total_services, $renewed_services, $avg_lifetime_days);
 
+    if (defined $args{months} && ($args{months} == -1 || $args{months} > 0)) {
+        my ($period, @params) = _period_filter('wd.withdraw_date', $args{months});
+
+        # Предыдущее исполненное списание может быть за пределами выбранного периода.
+        ($total_services, $renewed_services) = $self->dbh->selectrow_array("
+            SELECT COUNT(DISTINCT wd.user_service_id),
+                   COUNT(DISTINCT CASE WHEN EXISTS (
+                       SELECT 1
+                       FROM withdraw_history prev
+                       WHERE prev.user_id = wd.user_id
+                           AND prev.user_service_id = wd.user_service_id
+                           AND (prev.withdraw_date < wd.withdraw_date
+                               OR (prev.withdraw_date = wd.withdraw_date AND prev.withdraw_id < wd.withdraw_id))
+                   ) THEN wd.user_service_id END)
+            FROM withdraw_history wd
+            WHERE $period
+        ", undef, @params);
+    }
+
     # Текущий месяц (months = -1)
     if ($args{months} == -1) {
-        ($total_services, $renewed_services) = $self->dbh->selectrow_array("
-            SELECT
-                COUNT(DISTINCT wd.user_service_id) as total,
-                SUM(CASE WHEN renewals.renewal_count > 1 THEN 1 ELSE 0 END) as renewed
-            FROM withdraw_history wd
-            INNER JOIN (
-                SELECT user_service_id, COUNT(*) as renewal_count
-                FROM withdraw_history
-                WHERE withdraw_date IS NOT NULL
-                    AND withdraw_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-                GROUP BY user_service_id
-            ) renewals ON wd.user_service_id = renewals.user_service_id
-            WHERE wd.withdraw_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-        ");
-
         ($avg_lifetime_days) = $self->dbh->selectrow_array("
             SELECT AVG(DATEDIFF(
                 COALESCE(us.expire, CURDATE()),
@@ -563,21 +605,6 @@ sub renewal_metrics {
     }
     elsif (defined $args{months} && $args{months} > 0) {
         # За последние N месяцев
-        ($total_services, $renewed_services) = $self->dbh->selectrow_array("
-            SELECT
-                COUNT(DISTINCT wd.user_service_id) as total,
-                SUM(CASE WHEN renewals.renewal_count > 1 THEN 1 ELSE 0 END) as renewed
-            FROM withdraw_history wd
-            INNER JOIN (
-                SELECT user_service_id, COUNT(*) as renewal_count
-                FROM withdraw_history
-                WHERE withdraw_date IS NOT NULL
-                    AND withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
-                GROUP BY user_service_id
-            ) renewals ON wd.user_service_id = renewals.user_service_id
-            WHERE wd.withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
-        ", undef, $args{months}, $args{months});
-
         ($avg_lifetime_days) = $self->dbh->selectrow_array("
             SELECT AVG(DATEDIFF(
                 COALESCE(us.expire, CURDATE()),
@@ -593,7 +620,7 @@ sub renewal_metrics {
 
     my $result = {
         total_services => $total_services || 0,
-        renewed_services => $renewed_services || 0,
+        renewed_services => $renewed_services ? "$renewed_services" : 0,
         renewal_rate => round($renewal_rate),
         avg_service_lifetime_days => sprintf("%.1f", $avg_lifetime_days || 0),
         period_months => $args{months},
@@ -819,8 +846,8 @@ sub billing_efficiency {
     # Услуги, ожидающие оплаты
     my ($waiting_for_pay) = $self->dbh->selectrow_array("
         SELECT COUNT(*) FROM user_services
-        WHERE status = 'WAIT_FOR_PAY'
-    ");
+        WHERE status = ?
+    ", undef, STATUS_WAIT_FOR_PAY);
 
     # Заблокированные за неоплату
     my ($blocked_services) = $self->dbh->selectrow_array("
@@ -986,13 +1013,14 @@ sub charges_volume {
         $charges_by_month = $self->dbh->selectall_arrayref("
             SELECT
                 DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                SUM(total) as total_charged,
+                SUM(total + bonus) as total_charged,
                 SUM(bonus) as bonuses_used,
-                GREATEST(SUM(total) - SUM(bonus), 0) as net_charged,
+                SUM(total) as net_charged,
                 COUNT(*) as transactions
             FROM withdraw_history
             WHERE withdraw_date IS NOT NULL
                 AND withdraw_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                AND withdraw_date < CURDATE() + INTERVAL 1 DAY
             GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m')
             ORDER BY month DESC
         ", {Slice => {}});
@@ -1012,16 +1040,18 @@ sub charges_volume {
                 SELECT DATE_FORMAT(date, '%Y-%m') as month, SUM(money) as revenue
                 FROM pays_history
                 WHERE money > 0 AND pay_system_id != 'manual' AND date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                    AND date < CURDATE() + INTERVAL 1 DAY
                 GROUP BY DATE_FORMAT(date, '%Y-%m')
             ) p ON m.month = p.month
             LEFT JOIN (
                 SELECT
                     DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                    SUM(total) as total_charged,
+                    SUM(total + bonus) as total_charged,
                     SUM(bonus) as bonuses_used,
-                    SUM(GREATEST(total - bonus, 0)) as money_charged
+                    SUM(total) as money_charged
                 FROM withdraw_history
                 WHERE withdraw_date IS NOT NULL AND withdraw_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                    AND withdraw_date < CURDATE() + INTERVAL 1 DAY
                 GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m')
             ) w ON m.month = w.month
         ", {Slice => {}});
@@ -1031,13 +1061,14 @@ sub charges_volume {
         $charges_by_month = $self->dbh->selectall_arrayref("
             SELECT
                 DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                SUM(total) as total_charged,
+                SUM(total + bonus) as total_charged,
                 SUM(bonus) as bonuses_used,
-                GREATEST(SUM(total) - SUM(bonus), 0) as net_charged,
+                SUM(total) as net_charged,
                 COUNT(*) as transactions
             FROM withdraw_history
             WHERE withdraw_date IS NOT NULL
                 AND withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                AND withdraw_date < CURDATE() + INTERVAL 1 DAY
             GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m')
             ORDER BY month DESC
         ", {Slice => {}}, $args{months});
@@ -1054,28 +1085,34 @@ sub charges_volume {
                 SELECT DISTINCT DATE_FORMAT(date, '%Y-%m') as month
                 FROM pays_history
                 WHERE date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                    AND date < CURDATE() + INTERVAL 1 DAY
                 UNION
                 SELECT DISTINCT DATE_FORMAT(withdraw_date, '%Y-%m') as month
                 FROM withdraw_history
                 WHERE withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                    AND withdraw_date < CURDATE() + INTERVAL 1 DAY
             ) m
             LEFT JOIN (
                 SELECT DATE_FORMAT(date, '%Y-%m') as month, SUM(money) as revenue
-                FROM pays_history WHERE money > 0 AND pay_system_id != 'manual'
+                FROM pays_history
+                WHERE money > 0 AND pay_system_id != 'manual'
+                    AND date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                    AND date < CURDATE() + INTERVAL 1 DAY
                 GROUP BY DATE_FORMAT(date, '%Y-%m')
             ) p ON m.month = p.month
             LEFT JOIN (
                 SELECT
                     DATE_FORMAT(withdraw_date, '%Y-%m') as month,
-                    SUM(total) as total_charged,
+                    SUM(total + bonus) as total_charged,
                     SUM(bonus) as bonuses_used,
-                    SUM(GREATEST(total - bonus, 0)) as money_charged
-                FROM withdraw_history WHERE withdraw_date IS NOT NULL
+                    SUM(total) as money_charged
+                FROM withdraw_history
+                WHERE withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? MONTH)
+                    AND withdraw_date < CURDATE() + INTERVAL 1 DAY
                 GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m')
             ) w ON m.month = w.month
             ORDER BY m.month DESC
-            LIMIT ?
-        ", {Slice => {}}, $args{months}, $args{months}, $args{months});
+        ", {Slice => {}}, ($args{months}) x 4);
     }
 
     my $result = {
@@ -1093,6 +1130,7 @@ sub charges_by_day {
     my $self = shift;
     my %args = (
         days => 30,
+        calendar_month => 0,
         current_month => 0,  # если 1, то берем данные с 1 числа текущего месяца
         no_cache => 0,
         @_,
@@ -1100,9 +1138,9 @@ sub charges_by_day {
 
     my $cache_key = $args{current_month}
         ? 'analytics_charges_by_day_current_month'
-        : sprintf('analytics_charges_by_day_%d', $args{days});
+        : $args{calendar_month} ? undef : sprintf('analytics_charges_by_day_%d', $args{days});
 
-    unless ($args{no_cache}) {
+    if (defined $cache_key && !$args{no_cache}) {
         if (my $cached = $self->cache->get_json($cache_key)) {
             return $cached;
         }
@@ -1113,32 +1151,35 @@ sub charges_by_day {
         $sql = "
             SELECT
                 DATE_FORMAT(withdraw_date, '%Y-%m-%d') as day,
-                ROUND(IFNULL(SUM(total), 0), 2) as total_charged,
+                ROUND(IFNULL(SUM(total + bonus), 0), 2) as total_charged,
                 ROUND(IFNULL(SUM(bonus), 0), 2) as bonuses_used,
-                ROUND(GREATEST(IFNULL(SUM(total), 0) - IFNULL(SUM(bonus), 0), 0), 2) as net_charged,
+                ROUND(IFNULL(SUM(total), 0), 2) as net_charged,
                 COUNT(*) as transactions
             FROM withdraw_history
             WHERE withdraw_date IS NOT NULL
                 AND withdraw_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+                AND withdraw_date < CURDATE() + INTERVAL 1 DAY
             GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m-%d')
             ORDER BY day ASC
         ";
         @params = ();
     } else {
+        my $interval_unit = $args{calendar_month} ? 'MONTH' : 'DAY';
+        my $end_filter = $args{calendar_month} ? ' AND withdraw_date < CURDATE() + INTERVAL 1 DAY' : '';
         $sql = "
             SELECT
                 DATE_FORMAT(withdraw_date, '%Y-%m-%d') as day,
-                ROUND(IFNULL(SUM(total), 0), 2) as total_charged,
+                ROUND(IFNULL(SUM(total + bonus), 0), 2) as total_charged,
                 ROUND(IFNULL(SUM(bonus), 0), 2) as bonuses_used,
-                ROUND(GREATEST(IFNULL(SUM(total), 0) - IFNULL(SUM(bonus), 0), 0), 2) as net_charged,
+                ROUND(IFNULL(SUM(total), 0), 2) as net_charged,
                 COUNT(*) as transactions
             FROM withdraw_history
             WHERE withdraw_date IS NOT NULL
-                AND withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+                AND withdraw_date >= DATE_SUB(CURDATE(), INTERVAL ? $interval_unit)$end_filter
             GROUP BY DATE_FORMAT(withdraw_date, '%Y-%m-%d')
             ORDER BY day ASC
         ";
-        @params = ($args{days});
+        @params = ($args{calendar_month} ? 1 : $args{days});
     }
 
     my $rows = $self->dbh->selectall_arrayref($sql, {Slice => {}}, @params);
@@ -1151,7 +1192,7 @@ sub charges_by_day {
         $row->{transactions} = int($row->{transactions} || 0);
     }
 
-    $self->cache->set_json($cache_key, $rows, 1800);
+    $self->cache->set_json($cache_key, $rows, 1800) if defined $cache_key;
     return $rows;
 }
 
@@ -1185,14 +1226,14 @@ sub charges_by_week {
         SELECT
             CONCAT(YEAR(withdraw_date), '-W', LPAD(WEEK(withdraw_date, 1), 2, '0')) as week,
             MIN(DATE_FORMAT(withdraw_date, '%Y-%m-%d')) as week_start,
-            ROUND(IFNULL(SUM(total), 0), 2) as total_charged,
+            ROUND(IFNULL(SUM(total + bonus), 0), 2) as total_charged,
             ROUND(IFNULL(SUM(bonus), 0), 2) as bonuses_used,
-            ROUND(GREATEST(IFNULL(SUM(total), 0) - IFNULL(SUM(bonus), 0), 0), 2) as net_charged,
+            ROUND(IFNULL(SUM(total), 0), 2) as net_charged,
             COUNT(*) as transactions
         FROM withdraw_history
         WHERE withdraw_date IS NOT NULL
             AND withdraw_date >= ?
-        GROUP BY YEAR(withdraw_date), WEEK(withdraw_date, 1)
+        GROUP BY week
         ORDER BY week ASC
     ", {Slice => {}}, $start_date) || [];
 
@@ -1261,8 +1302,12 @@ sub bonus_metrics {
         push @params, $args{start_date};
     }
     if ($args{end_date}) {
-        $where_date .= ' AND date <= ?';
+        $where_date .= ($args{months} // 0) == -1
+            ? ' AND date < DATE_ADD(?, INTERVAL 1 DAY)'
+            : ' AND date <= ?';
         push @params, $args{end_date};
+    } elsif (($args{months} // 0) > 0) {
+        $where_date .= ' AND date < CURDATE() + INTERVAL 1 DAY';
     }
 
     # 1. Общая сумма всех начисленных бонусов за период
@@ -1351,27 +1396,22 @@ sub api_report {
         $self->cache->delete($cache_key);
     } else {
         if (my $cached = $self->cache->get_json($cache_key)) {
-            return $cached;
+            return $cached if (delete $cached->{_analytics_corrected} // 0) == ANALYTICS_CACHE_VERSION;
         }
     }
 
-    # Подсчёт активных платящих за период
+    # Подсчёт уникальных клиентов, оплативших в выбранном периоде.
+    # При пересборке отчёта пересчитываем секции с исправленными формулами.
+    my $period = $args{months};
+    my ($where_payment, @payment_params) = _period_filter('date', $period);
     my ($active_paying_users) = $self->dbh->selectrow_array("
-        SELECT COUNT(DISTINCT us.user_id)
-        FROM user_services AS us
-        INNER JOIN withdraw_history AS wd ON us.withdraw_id = wd.withdraw_id
-        WHERE
-            us.status = 'ACTIVE' AND
-            us.expire IS NOT NULL AND
-            (wd.bonus > 0 OR wd.total > 0)
-        ",);
+        SELECT COUNT(DISTINCT user_id)
+        FROM pays_history
+        WHERE money > 0 AND pay_system_id != 'manual' AND $where_payment
+    ", undef, @payment_params);
 
     my $overview = $self->overview(no_cache => $args{no_cache});
     $overview->{active_paying_users} = $active_paying_users || 0;
-
-    # Используем переданный months для всех методов
-    # -1 = текущий месяц, >0 = за N месяцев
-    my $period = $args{months};
 
     # Определяем гранулярность данных для графиков
     # -1 или 1 месяц = по дням, остальные = по месяцам
@@ -1380,13 +1420,13 @@ sub api_report {
     if ($args{months} == -1) {
         # Текущий месяц - данные с 1 числа
         $granularity = 'day';
-        $revenue_timeline = $self->revenue_by_day(current_month => 1, no_cache => $args{no_cache}) || [];
-        $charges_timeline = $self->charges_by_day(current_month => 1, no_cache => $args{no_cache}) || [];
+        $revenue_timeline = $self->revenue_by_day(current_month => 1, no_cache => 1) || [];
+        $charges_timeline = $self->charges_by_day(current_month => 1, no_cache => 1) || [];
     } elsif ($args{months} == 1) {
-        # По дням за последние 35 дней
+        # По дням за последний месяц
         $granularity = 'day';
-        $revenue_timeline = $self->revenue_by_day(days => 35, no_cache => $args{no_cache}) || [];
-        $charges_timeline = $self->charges_by_day(days => 35, no_cache => $args{no_cache}) || [];
+        $revenue_timeline = $self->revenue_by_day(calendar_month => 1, no_cache => 1) || [];
+        $charges_timeline = $self->charges_by_day(calendar_month => 1, no_cache => 1) || [];
     } else {
         # По месяцам (для всех остальных периодов)
         $granularity = 'month';
@@ -1403,22 +1443,22 @@ sub api_report {
         overview => $overview,
 
         # Финансы
-        revenue => $self->revenue(months => $args{months}, no_cache => $args{no_cache}),
-        revenue_by_month => $self->revenue_by_month(months => $period, no_cache => $args{no_cache}),
+        revenue => $self->revenue(months => $args{months}, no_cache => 1),
+        revenue_by_month => $self->revenue_by_month(months => $period, no_cache => 1),
         revenue_timeline => $revenue_timeline,
 
         # Услуги
-        service_profitability => $self->service_profitability(months => $args{months}, limit => 10, no_cache => $args{no_cache}),
+        service_profitability => $self->service_profitability(months => $args{months}, limit => 10, no_cache => 1),
         popular_services => $self->popular_services(limit => 10, no_cache => $args{no_cache}),
 
         # Клиенты
-        top_clients => $self->top_clients(limit => 10, no_cache => $args{no_cache}),
-        top_partners => $self->top_partners(limit => 10, no_cache => $args{no_cache}),
+        top_clients => $self->top_clients(months => $period, limit => 10, no_cache => $args{no_cache}),
+        top_partners => $self->top_partners(months => $period, limit => 10, no_cache => $args{no_cache}),
         churn => $self->churn_analysis(months => $period, no_cache => $args{no_cache}),
 
         # Операционка
-        renewal => $self->renewal_metrics(months => $period, no_cache => $args{no_cache}),
-        billing_efficiency => $self->billing_efficiency(no_cache => $args{no_cache}),
+        renewal => $self->renewal_metrics(months => $period, no_cache => 1),
+        billing_efficiency => $self->billing_efficiency(no_cache => 1),
         payment_metrics => $self->payment_metrics(months => $period, no_cache => $args{no_cache}),
 
         # LTV и задолженность
@@ -1426,14 +1466,14 @@ sub api_report {
         receivables => $self->receivables(no_cache => $args{no_cache}),
 
         # Начисления
-        charges => $self->charges_volume(months => $period, no_cache => $args{no_cache}),
+        charges => $self->charges_volume(months => $period, no_cache => 1),
         charges_timeline => $charges_timeline,
 
         # Бонусные метрики
-        bonus_metrics => $self->bonus_metrics(months => $args{months}, no_cache => $args{no_cache}),
+        bonus_metrics => $self->bonus_metrics(months => $args{months}, no_cache => 1),
     };
 
-    $self->cache->set_json($cache_key, $report, 3600);
+    $self->cache->set_json($cache_key, { %$report, _analytics_corrected => ANALYTICS_CACHE_VERSION }, 3600);
     return $report;
 }
 
