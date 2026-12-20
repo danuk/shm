@@ -920,12 +920,12 @@ sub list_autopayments {
     my $self = shift;
 
     my $ps = cfg('pay_systems') || return {};
-    my $pay_systems = $self->get_settings->{pay_systems} || {};
+    my %pay_systems = %{ $self->get_settings->{pay_systems} || {} };
 
-    for ( keys %$pay_systems ) {
-        delete $pay_systems->{ $_ } unless $ps->{ $_ }->{allow_recurring};
+    for ( keys %pay_systems ) {
+        delete $pay_systems{ $_ } unless $ps->{ $_ }->{allow_recurring};
     }
-    return $pay_systems || {};
+    return \%pay_systems;
 }
 
 sub has_autopayment {

@@ -209,7 +209,11 @@ sub process_one { # for spool.pl
     my $task = shift;
 
     unless ( $task ) {
-       ( $task ) = $self->list_for_all_users( limit => 1 );
+        if ($WORKER_V2) {
+            $task = $self->_shm_dispatch_one();
+        } else {
+            ( $task ) = $self->list_for_all_users( limit => 1 );
+        }
     }
     return undef unless $task;
 
@@ -328,6 +332,18 @@ sub queue {
     return get_service('SpoolQueue', _id => $queue_id );
 }
 
+# Save the queue accounting event in the same transaction as the task.
+sub _shm_enqueue_queue_event {
+    my ($self, $queue, $status, $terminal) = @_;
+    return $queue->on_task_finish($status, is_terminal => $terminal) unless $WORKER_V2;
+    my $qid = $queue->id;
+    return $self->do(q{
+        INSERT INTO shm_spool_accounting_outbox
+           (event_type, queue_id, task_status, is_terminal, event_at)
+        VALUES ('queue', ?, ?, ?, NOW(6))
+    }, $qid, $status, $terminal ? 1 : 0);
+}
+
 sub finish_task {
     my $self = shift;
     my %args = (
@@ -348,7 +364,7 @@ sub finish_task {
               $args{status} eq TASK_STUCK ||
               $args{status} eq TASK_SKIPPED
         ) ? 1 : 0;
-        $queue->on_task_finish( $args{status}, is_terminal => $is_terminal );
+        $self->_shm_enqueue_queue_event( $queue, $args{status}, $is_terminal );
     }
 
     if ( $args{status} eq TASK_SUCCESS || $args{status} eq TASK_SKIPPED ) {
@@ -397,8 +413,8 @@ sub retry_task {
     $self->write_history;
 
     if ( my $queue = $self->queue ) {
-        $queue->on_task_finish( TASK_FAIL ) if $args{status} eq TASK_FAIL;
-        $queue->on_task_finish( TASK_DELAYED ) if $delayed;
+        $self->_shm_enqueue_queue_event( $queue, TASK_FAIL, 0 ) if $args{status} eq TASK_FAIL;
+        $self->_shm_enqueue_queue_event( $queue, TASK_DELAYED, 0 ) if $delayed;
     }
 }
 
