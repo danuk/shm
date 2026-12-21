@@ -11,6 +11,11 @@ use Time::HiRes qw(time);
 
 sub table { return 'spool' };
 
+sub dbh {
+    my $self = shift;
+    return $self->{worker_dbh} || $self->SUPER::dbh( @_ );
+}
+
 sub structure {
     return {
         id => {
@@ -184,12 +189,20 @@ sub process_one { # for spool.pl
     my $self = shift;
     my $task = shift;
 
+    delete $self->{claimed_task};
     unless ( $task ) {
        ( $task ) = $self->list_for_all_users( limit => 1 );
     }
     return undef unless $task;
 
-    my $spool = get_service('spool', _id => $task->{id} )->res( $task );
+    my $spool;
+    if ( $self->{worker_dbh} ) {
+        $spool = $self->new_obj( $task );
+        $spool->{worker_dbh} = $self->{worker_dbh};
+        $self->{claimed_task} = $spool;
+    } else {
+        $spool = get_service('spool', _id => $task->{id} )->res( $task );
+    }
     # Запись факта запуска задачи в историю ДО выполнения
     $spool->write_history_start;
 
