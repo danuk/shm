@@ -2,9 +2,10 @@
 
 use v5.14;
 use SHM;
-use Core::System::ServiceManager qw( get_service unregister_all );
+use Core::System::ServiceManager qw( unregister_all );
 use Try::Tiny;
 use Core::Const;
+use Core::Spool;
 use Core::Utils qw(
     encode_json_perl
 );
@@ -26,11 +27,14 @@ my $random_factor = int rand(11);
 
 say "SHM spool started at: " . localtime;
 
-my $spool = get_service('spool');
+# Keep the queue row locked across commits performed by job code.
+my $spool_dbh = $user->dbh_new( AutoCommit => 0, RaiseError => 1, InactiveDestroy => 0 );
+my $spool = Core::Spool->new( worker_dbh => $spool_dbh );
 
 for (;;) {
     my $task_exists = 0;
     do {
+        $task = undef;
         try {
             ( $task ) = $spool->process_one();
 
@@ -43,14 +47,15 @@ for (;;) {
             my $error = $_;
             warn $error;
 
-            if ( ref $task ) {
-                $task->retry_task(
+            if ( my $claimed = $spool->{claimed_task} ) {
+                $claimed->retry_task(
                     status => TASK_FAIL,
                     response => { error => $error },
                 );
             }
         };
         $user->commit;
+        $spool_dbh->commit;
         unregister_all();
     } while defined $task;
 
