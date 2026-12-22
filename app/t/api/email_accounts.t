@@ -23,11 +23,25 @@ sub session {
     return $json->{id};
 }
 
+# API tests commit to the database: remove the users created here, other tests
+# rely on the initial data set.
+sub delete_user {
+    my $user_id = shift || return;
+    return 0 + qx(curl -s -o /dev/null -w '%{http_code}' -H 'login: admin' -H 'password: admin' -X DELETE 'http://api/shm/v1/admin/user?user_id=$user_id');
+}
+
+sub register {
+    my $login = shift;
+    my ( undef, $json ) = api( PUT => 'user', { login => $login, password => 'pass111' } );
+    return $json->{data}->[0]->{user_id};
+}
+
+my @users;
 my $id = sprintf( '%d-%d', time, $$ );
 
 subtest 'Primary email cannot be deleted' => sub {
     my $email = "primary-$id\@domain.ru";
-    api( PUT => 'user', { login => $email, password => 'pass111' } );
+    push @users, register( $email );
     my $s = session( $email, 'pass111' );
     ok( $s, 'Signed in by primary email' ) or return;
 
@@ -47,7 +61,7 @@ subtest 'New email accepts the password of the current account' => sub {
     my $login = "emaillogin-$id";
     my $old = "old-$id\@domain.ru";
     my $new = "new-$id\@domain.ru";
-    api( PUT => 'user', { login => $login, password => 'pass111' } );
+    push @users, register( $login );
     api( PUT => 'user/email', { email => $old }, session( $login, 'pass111' ) );
 
     my $s = session( $old, 'pass111' );
@@ -62,6 +76,8 @@ subtest 'New email accepts the password of the current account' => sub {
     ok( !session( $new, 'pass111' ), 'New email does not accept the old password' );
     ok( session( $login, 'pass111' ), 'Other account is unchanged' );
 };
+
+is( delete_user( $_ ), 200, 'Test user removed' ) for @users;
 
 done_testing();
 

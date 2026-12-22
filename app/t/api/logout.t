@@ -19,6 +19,13 @@ sub login {
     return decode_json( $ret )->{id};
 }
 
+# API tests commit to the database: remove the users created here, other tests
+# rely on the initial data set.
+sub delete_user {
+    my $user_id = shift || return;
+    return 0 + qx(curl -s -o /dev/null -w '%{http_code}' -H 'login: admin' -H 'password: admin' -X DELETE 'http://api/shm/v1/admin/user?user_id=$user_id');
+}
+
 sub status_of {
     my @headers = @_;
     my $h = join ' ', map { "-H '$_'" } @headers;
@@ -72,7 +79,7 @@ subtest 'Logout keeps other sessions of the user' => sub {
 
 subtest 'Stale cookie of another user is not deleted, only expired' => sub {
     my $login = sprintf( 'logout-%d', time );
-    qx(curl -s -H "Content-Type: application/json" -d '{"login":"$login","password":"pass123"}' -X PUT http://api/shm/v1/user);
+    my $user_id = decode_json( qx(curl -s -H "Content-Type: application/json" -d '{"login":"$login","password":"pass123"}' -X PUT http://api/shm/v1/user) )->{data}->[0]->{user_id};
     my $other = decode_json( qx(curl -s -H "Content-Type: application/json" -d '{"login":"$login","password":"pass123"}' -X POST http://api/shm/v1/user/auth) )->{id};
     ok( $other, 'Second user has a session' );
 
@@ -84,6 +91,8 @@ subtest 'Stale cookie of another user is not deleted, only expired' => sub {
 
     is( status_of("session-id: $admin"), 401, 'Own session is gone' );
     is( status_of("session-id: $other"), 200, 'Session of the other user survives' );
+
+    is( delete_user( $user_id ), 200, 'Test user removed' );
 };
 
 subtest 'Logout without a session is rejected' => sub {
