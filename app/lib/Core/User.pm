@@ -250,6 +250,14 @@ sub set_email {
         return { msg => 'already in use' };
     }
 
+    # Passwords are per account: without its own hash the new address falls
+    # back to users.password, which may be older than the password of the
+    # account the user is signed in with. Carry that password over.
+    # Legacy hashes are salted with the login and cannot be moved.
+    my $current = $self->{login};
+    my $hash = $current && $current->get_type =~ /^(?:login|email)$/ ? $current->get_password : undef;
+    undef $hash unless $hash && $hash =~ /^\$\d+\$/;
+
     $self->logins->add(
         login => $email,
         type => 'email',
@@ -257,6 +265,7 @@ sub set_email {
             email => {
                 verified => 0,
             },
+            $hash ? ( password => { hash => $hash } ) : (),
         },
     );
 
@@ -301,6 +310,14 @@ sub delete_email {
     my $login = $self->logins->id( $email, ['email'], user_id => $self->id );
     unless ( $login ) {
         return { msg => 'Email not found' };
+    }
+
+    # The address the user signs in with (users.login): deleting its account
+    # would lock the user out.
+    if ( lc( $self->get_login // '' ) eq $email ) {
+        report->status( 400 );
+        report->add_error('Primary email cannot be deleted');
+        return undef;
     }
 
     $login->delete();
