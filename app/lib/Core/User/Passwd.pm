@@ -10,6 +10,7 @@ use Core::Utils qw(
     random_bytes
     is_email
     passgen
+    to_query_string
 );
 
 our $RESET_CONTEXT;
@@ -276,7 +277,12 @@ sub passwd_reset_request {
 
     my $project_name = cfg('company')->{name} || 'SHM';
     my $url = cfg('cli')->{url};
-    my $link = $url ? "$url?login=$login_str&token=$token" : undef;
+    # login is user input: an e-mail may contain `+` (decoded as a space) or
+    # `&`/`#` (break the query). Escape it the same way as the e-mail
+    # verification link does, and keep a query string cli.url may already have.
+    my $link = $url
+        ? $url . ( $url =~ /\?/ ? '&' : '?' ) . to_query_string({ login => $login_str, token => $token })
+        : undef;
     my %mail_vars = (
         token => $token,
         login => $login_str,
