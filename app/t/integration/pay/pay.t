@@ -61,7 +61,7 @@ subtest 'Make new payment and check last' => sub {
 };
 
 subtest 'Idempotent payment by uniq_key' => sub {
-    $spool->_delete();
+    $spool->_delete( all => 1 );
 
     my $uniq_key = sprintf('idempotency-%d', time);
 
@@ -75,7 +75,7 @@ subtest 'Idempotent payment by uniq_key' => sub {
     ok( $first->{id}, 'First payment created' );
 
     $spool->process_all();
-    $spool->_delete();
+    $spool->_delete( all => 1 );
 
     my $second = $user->payment(
         money => 999,
@@ -98,7 +98,7 @@ subtest 'Idempotent payment by uniq_key' => sub {
 };
 
 subtest 'Make new payment when us is locked' => sub {
-    $spool->_delete();
+    $spool->_delete( all => 1 );
 
     my $payment = $user->payment(
         money => 1,
@@ -133,7 +133,7 @@ subtest 'Make new payment when us is locked' => sub {
     }));
 
 
-    $spool->_delete();
+    $spool->_delete( all => 1 );
 };
 
 
