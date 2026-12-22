@@ -8,6 +8,7 @@ $ENV{SHM_TEST} = 1;
 
 use Core::System::ServiceManager qw( get_service );
 use SHM;
+use URI;
 
 my $admin = SHM->new( user_id => 40092 );
 
@@ -70,8 +71,32 @@ subtest 'Request password reset creates a token tied to the email login' => sub 
     ok( $row, 'A reset e-mail was queued' );
 
     my $message = $row->{settings}->{message} || '';
-    like( $message, qr/\Q$email\E/, 'Message/link contains the email' );
-    like( $message, qr/\Q$reset->{token}\E/, 'Message/link contains the token' );
+    my ( $link ) = $message =~ m{(https://cabinet\.example\.com\S+)};
+    ok( $link, 'Message contains the reset link' );
+    my %q = URI->new( $link )->query_form;
+    is( $q{login}, $email, 'Link carries the login' );
+    is( $q{token}, $reset->{token}, 'Link carries the token' );
+
+    $spool->id( $row->{id} )->delete();
+};
+
+subtest 'Reset link escapes the login (+ in e-mail)' => sub {
+    my $tricky = sprintf( 'reset+tag_%d@domain.ru', time() );
+    my $u = $admin->reg( login => $tricky, login_type => 'email', password => $old_password );
+    ok( $u, 'User with + in e-mail registered' ) or return;
+
+    my $ret = $u->passwd_reset_request( email => $tricky );
+    is( $ret->{msg}, 'Successful', 'Reset request accepted' );
+
+    my $spool = $u->srv('spool');
+    my ( $row ) = sort { $b->{id} <=> $a->{id} } $spool->list;
+    my ( $link ) = ( $row->{settings}->{message} || '' ) =~ m{(https://cabinet\.example\.com\S+)};
+    ok( $link, 'Message contains the reset link' );
+    like( $link, qr/login=reset%2Btag_/, 'Plus is percent-encoded (a raw + decodes to a space)' );
+
+    my %q = URI->new( $link )->query_form;
+    is( $q{login}, $tricky, 'Decoded login equals the e-mail exactly' );
+    is( $q{token}, $u->logins->id( $tricky, ['email'] )->settings->{reset_password}->{token}, 'Token survives' );
 
     $spool->id( $row->{id} )->delete();
 };
