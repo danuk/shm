@@ -9,6 +9,8 @@ use Core::Utils qw(
     now
     get_cookies
     get_user_ip
+    print_header
+    session_id_cookie_clear
     random_string
     sha256_hex
     to_query_string
@@ -24,6 +26,33 @@ sub authenticated {
     } else {
         return $self;
     }
+}
+
+# Logout: terminate the session the request came with and expire the
+# `session_id` cookie. OAuth2/Telegram logins hand the session to the client
+# only as an HttpOnly cookie, which client JS cannot remove - without this
+# a "logged out" browser stayed authorized until the cookie expired.
+# Only sessions of the current user are deleted: a stale cookie of another
+# user next to a `session-id` header is left alone (it is just expired here).
+sub logout_api {
+    my $self = shift;
+
+    my $sessions = get_service('sessions');
+    my $deleted = 0;
+    my %seen;
+    for my $session_id ( $ENV{HTTP_SESSION_ID}, get_cookies('session_id') ) {
+        next if !$session_id || $seen{ $session_id }++;
+        my $session = $sessions->validate( session_id => $session_id ) or next;
+        next unless $session->user_id == $self->id;
+        $session->delete;
+        $deleted++;
+    }
+
+    print_header( cookie => session_id_cookie_clear() );
+    return {
+        msg => 'Successful',
+        sessions_deleted => $deleted,
+    };
 }
 
 sub auth_api_safe {

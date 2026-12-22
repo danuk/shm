@@ -148,6 +148,19 @@ state $routes //= {
 },
 '/user/auth' => {
     swagger => { tags => 'Пользователи' },
+    DELETE => {
+        controller => 'User',
+        method => 'logout_api',
+        params => {},
+        args => {
+            format => 'json',
+        },
+        swagger => {
+            summary => 'Выход: завершение текущей сессии',
+            description => 'Удаляет сессию, с которой пришёл запрос (заголовок `session-id` или cookie `session_id`), '
+                . 'и снимает HttpOnly cookie `session_id`, которую ставят вход через OAuth2 и Telegram.',
+        },
+    },
     POST => {
         controller => 'User',
         method => 'auth_api_safe',
