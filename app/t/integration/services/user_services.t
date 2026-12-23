@@ -89,7 +89,7 @@ is ( $tree->{17}->{services}->{config}->{ns}, 'ns1.biit.ru' );
 
 
 my $spool = get_service('spool');
-$spool->_delete();
+$spool->_delete( all => 1 );
 
 my $test_us = get_service('us', _id => 102);
 $test_us->set( settings => { server_id => 123 } );
