@@ -28,6 +28,21 @@ use Core::Utils qw(
     sha256
 );
 
+use HTTP::Response;
+
+# https://core.telegram.org/bots/api#editmessagetext
+use constant EDIT_MESSAGE_TEXT_PARAMS => qw(
+    business_connection_id
+    chat_id
+    text
+    parse_mode
+    entities
+    link_preview_options
+    disable_web_page_preview
+    rich_message
+    reply_markup
+);
+
 # https://core.telegram.org/resources/cidr.txt
 sub telegram_ips {
     my @ips = qw(
@@ -600,21 +615,72 @@ sub sendMessage {
         $args{text} = substr( $args{text}, 0, 4093 ) . '...';
     }
 
-    if ( my $try_to_edit = delete $args{try_to_edit} ) {
-        if ( my $message_id = $self->smart_message_id ) {
-            my $res = $self->http( 'editMessageText',
-                data => {
-                    %args,
-                    message_id => $message_id,
-                }
-            );
-            return $res if $res->is_success;
-        }
+    if ( delete $args{try_to_edit} ) {
+        my $response = $self->_try_to_edit( \%args );
+        return $response if $response;
     }
 
     return $self->http( 'sendMessage',
         data => \%args,
     );
+}
+
+sub sendRichMessage {
+    my $self = shift;
+    my %args = (
+        try_to_edit => 0,
+        @_,
+    );
+
+    if ( delete $args{try_to_edit} ) {
+        my $response = $self->_try_to_edit( \%args );
+        return $response if $response;
+    }
+
+    return $self->http( 'sendRichMessage',
+        data => \%args,
+    );
+}
+
+# Редактирует сообщение вместо отправки нового (try_to_edit).
+# message_id можно передать явно, иначе берется smart_message_id.
+# Возвращает ответ, если отправлять новое сообщение не нужно, и undef, если нужно.
+sub _try_to_edit {
+    my $self = shift;
+    my $args = shift;
+
+    my $message_id = delete $args->{message_id} || $self->smart_message_id;
+    return undef unless $message_id;
+
+    my $response = $self->http( 'editMessageText',
+        data => {
+            ( map { exists $args->{$_} ? ( $_ => $args->{$_} ) : () } EDIT_MESSAGE_TEXT_PARAMS ),
+            message_id => $message_id,
+        },
+    );
+    return $response if !blessed $response || $response->is_success;
+
+    # Исход правки неизвестен (таймаут, 5xx) или новое сообщение тоже не уйдет (403, 429):
+    # отправка могла бы задвоить сообщение
+    return $response if $response->code != 400;
+
+    my $body = $response->decoded_content;
+    return undef unless $body =~ /message is not modified/i;
+
+    # Сообщение уже в нужном виде: отдаем успешный ответ с его message_id
+    my $not_modified = HTTP::Response->new( 200, 'OK',
+        [ 'Content-Type' => 'application/json' ],
+        encode_json({
+            ok => 1,
+            result => {
+                message_id => $message_id,
+                chat => { id => $args->{chat_id} || $self->chat_id },
+            },
+            description => 'message is not modified',
+        }),
+    );
+    $not_modified->request( $response->request );
+    return $not_modified;
 }
 
 sub deleteMessage {
