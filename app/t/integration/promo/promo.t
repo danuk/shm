@@ -77,6 +77,26 @@ subtest 'Check promo' => sub {
 
 };
 
+subtest 'Check api_apply when template refuses the code' => sub {
+    $template->add( id => 'template_promo_refuse', data => q({{ promo.set('used',) }}{{ promo.set('used_by',) }}{{ report.error('refused') }}) );
+
+    my $codes = $user->id( 1 )->srv('promo')->generate(
+        template_id => 'template_promo_refuse',
+        settings => { length => 10, count => 1, status => 1 },
+    );
+
+    my $out = '';
+    {
+        local *STDOUT;
+        open( STDOUT, '>', \$out ) or die $!;
+        $user->id( 40092 )->srv('promo')->api_apply( code => $codes->[0] );
+    }
+
+    is( $out, '', 'Success is not printed' );
+    is( $report->is_success, 0 );
+    is( $report->errors->[0], 'refused' );
+};
+
 subtest 'Check reusable promo' => sub {
     $promo = $user->id( 1 )->srv('promo');
     my $codes = $promo->generate(

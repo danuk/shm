@@ -211,7 +211,10 @@ sub api_apply {
         @_,
     );
 
-    if ( $self->apply( $args{code} ) ) {
+    my $res = $self->apply( $args{code} );
+
+    # Шаблон мог отказать через report.error: ответ об ошибке сформирует v1.cgi
+    if ( $res && report->is_success ) {
         print_json( { used => "true" } );
     }
     return;
