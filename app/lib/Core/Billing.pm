@@ -294,6 +294,12 @@ sub is_pay {
     # Already withdraw
     return 1 if $wd->get_withdraw_date;
 
+    # Блокируем пользователя до конца транзакции и перечитываем баланс и списание:
+    # иначе параллельные запросы проверяют один и тот же баланс и списывают его дважды
+    $self->user->reload( extra => 'FOR UPDATE' );
+    $wd->reload;
+    return 1 if $wd->get_withdraw_date;
+
     my $pay = calc_payment( $self, $wd->get_total ) or return 0;
     my ( $bonus, $total ) = @{$pay}{qw( bonus total )};
 
