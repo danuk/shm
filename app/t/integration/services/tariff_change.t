@@ -331,5 +331,89 @@ subtest 'Check ACTIVE -> BLOCK when renewal with allow_partial_period = 0' => su
     Test::MockTime::restore_time();
 };
 
+subtest 'Check billing.change_deny_categories' => sub {
+    my %srv = map {
+        $_ => get_service('service')->add(
+            name => "test deny $_",
+            category => $_,
+            cost => 100,
+            allow_to_order => 1,
+        )
+    } qw( deny-from deny-to promo-gift-1 promoXgift );
+
+    my $config = get_service('config');
+    my $billing = $config->id('billing');
+    my %origin = %{ $billing ? $billing->get_data : {} };
+    my $set_deny = sub {
+        my %value = ( %origin, @_ );
+        if ( $config->id('billing') ) {
+            $config->id('billing')->set( value => \%value );
+        } else {
+            $config->add( key => 'billing', value => \%value );
+        }
+    };
+
+    my $change = sub {
+        my ( $from, $to, %args ) = @_;
+
+        $user->set( balance => 10, credit => 0 );
+        my $us = $srv{ $from }->reg( service_id => $srv{ $from }->id );
+        is( $us->status, STATUS_WAIT_FOR_PAY, "$from: created" );
+
+        my $report = get_service('report');
+        $report->errors;
+        my $ret = $us->change( service_id => $srv{ $to }->id, %args );
+        my ( $error ) = $report->errors;
+
+        return {
+            changed => $ret ? 1 : 0,
+            service => $us->service_id,
+            next => $us->get_next,
+            error => $error,
+        };
+    };
+
+    my $check = sub {
+        my ( $allowed, $from, $to, $name, %args ) = @_;
+
+        my $ret = $change->( $from, $to, %args );
+        is( $ret->{changed}, $allowed, $name );
+        is( $ret->{service}, $srv{ $allowed ? $to : $from }->id, "$name: service_id" );
+        unless ( $allowed ) {
+            is( $ret->{next}, 0, "$name: next is not touched" );
+            like( $ret->{error}, qr/Changing the tariff is not allowed/, "$name: error" );
+        }
+    };
+
+    $set_deny->();
+    $check->( 1, 'deny-from', 'deny-to', 'no key: allowed' );
+
+    $set_deny->( change_deny_categories => [] );
+    $check->( 1, 'deny-from', 'deny-to', 'empty list: allowed' );
+
+    $set_deny->( change_deny_categories => ['deny-from'] );
+    $check->( 0, 'deny-from', 'deny-to', 'current category is denied' );
+    $check->( 0, 'deny-to', 'deny-from', 'target category is denied' );
+    $check->( 1, 'deny-to', 'promoXgift', 'other categories: allowed' );
+    $check->( 0, 'deny-from', 'deny-to', 'skip_check_allow_to_order does not lift the ban', skip_check_allow_to_order => 1 );
+
+    $set_deny->( change_deny_categories => ['promo-gift%'] );
+    $check->( 0, 'promo-gift-1', 'deny-to', 'mask with %' );
+    $check->( 1, 'promoXgift', 'deny-to', 'mask matches the whole name' );
+
+    $set_deny->( change_deny_categories => 'deny-from, promo-gift%' );
+    $check->( 0, 'deny-from', 'deny-to', 'string: first item' );
+    $check->( 0, 'promo-gift-1', 'deny-to', 'string: second item' );
+    $check->( 1, 'deny-to', 'promoXgift', 'string: other categories allowed' );
+
+    {
+        no warnings qw( redefine once );
+        local *Core::User::is_admin = sub { 1 };
+        $check->( 1, 'deny-from', 'deny-to', 'admin: allowed' );
+    }
+
+    $set_deny->();
+};
+
 done_testing();
 
