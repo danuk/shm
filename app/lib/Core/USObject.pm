@@ -1150,7 +1150,8 @@ sub recalc {
     if ( my $wd = $self->withdraw ) {
         return unless $wd->unpaid;
         switch_user( $self->get_user_id );
-        my %new_wd = Core::Billing::calc_withdraw( $self->billing, $self->service->get, %args );
+        # количество (qnt) неоплаченного списания сохраняем: в тарифе его нет, и без этого оно сбрасывалось в 1
+        my %new_wd = Core::Billing::calc_withdraw( $self->billing, $self->service->get, qnt => $wd->get_qnt, %args );
         delete @new_wd{ qw/ withdraw_id create_date end_date withdraw_date user_id service_id user_service_id/ };
         $wd->set( %new_wd );
         $self->touch();
@@ -1169,7 +1170,9 @@ sub add_period_by_money {
     return undef unless $self->withdraw;
     my %wd = $self->withdraw->get;
 
-    my $cost = round( $wd{cost} - $wd{cost} * $wd{discount} / 100 );
+    # цена периода за всё количество (qnt): иначе на те же деньги добавляется в qnt раз больше дней
+    my $qnt = $wd{qnt} && $wd{qnt} > 1 ? $wd{qnt} : 1;
+    my $cost = round( ( $wd{cost} - $wd{cost} * $wd{discount} / 100 ) * $qnt );
 
     my $period = Core::Billing::calc_period_by_total(
         $self->billing,

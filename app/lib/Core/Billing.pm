@@ -556,10 +556,14 @@ sub money_back {
         return ($wd{total}, $wd{bonus});
     }
 
+    # Стоимость использованной части считается за всё количество (qnt):
+    # calc_total_by_date_range знает только цену одной единицы.
+    my $qnt = $wd{qnt} && $wd{qnt} > 1 ? $wd{qnt} : 1;
     my $calc = calc_total_by_date_range(
         $self->billing,
         %{ $service->get },
         %wd,
+        cost => $wd{cost} * $qnt,
         end_date => $date,
     );
 
@@ -652,7 +656,8 @@ sub apply_partial_period {
     my $months = calc_period_by_total(
         $us->billing,
         total  => $total + $bonus,
-        cost   => $wd_ref->{cost},
+        # цена периода за всё количество (qnt), иначе при qnt > 1 срок выходит в qnt раз больше оплаченного
+        cost   => $wd_ref->{cost} * ( $wd_ref->{qnt} && $wd_ref->{qnt} > 1 ? $wd_ref->{qnt} : 1 ),
         period => $period,
     );
 
