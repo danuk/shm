@@ -4,6 +4,7 @@ use v5.14;
 use parent 'Core::Base';
 use Core::Base;
 use Core::Const;
+use Core::Utils qw( string_to_utime utime_to_string );
 
 sub table { return 'withdraw_history' };
 
@@ -247,7 +248,16 @@ sub api_set {
     delete $new_wd{withdraw_date};
 
     if ( $us->get_withdraw_id == $self->id && $us->get_status eq STATUS_ACTIVE ) {
-        $us->set( expire => $new_wd{end_date} );
+        # Срок услуги может быть больше конца списания: дни добавляют отдельно (us.set( expire )).
+        # Сдвигаем срок на столько же, на сколько сдвинулся конец списания, а не ставим его заново,
+        # иначе правка количества или стоимости молча отнимает у клиента добавленные дни.
+        my $expire = $new_wd{end_date};
+        if ( $wd{end_date} && $us->get_expire && $new_wd{end_date} ) {
+            $expire = utime_to_string(
+                string_to_utime( $us->get_expire ) + string_to_utime( $new_wd{end_date} ) - string_to_utime( $wd{end_date} )
+            );
+        }
+        $us->set( expire => $expire );
     } else {
         # Forbid set end_date for non active user service
         delete $new_wd{end_date};
