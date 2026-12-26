@@ -2984,6 +2984,9 @@ if ( my $p = $router->match( sprintf("%s:%s", $ENV{REQUEST_METHOD}, $uri )) ) {
         exit 0;
     }
 
+    # Счётчики статистики пишутся вне транзакции: rollback в конце запроса их не отменит.
+    get_service('config')->local( dry_run => 1 ) if $in{dry_run};
+
     our $last_cache_reset //= time();
     our $cache_reset_interval //= 10;
 
