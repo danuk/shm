@@ -630,8 +630,14 @@ sub verify_password {
         my $dk = _pbkdf2( $plain, pack( 'H*', $salt_hex ), $iter, 32 );
         return unpack( 'H*', $dk ) eq $expected ? 1 : 0;
     } else {
-        # Legacy: sha1(login--password)
-        return sha1_hex( join '--', $login, $plain ) eq $stored ? 1 : 0;
+        # Legacy: sha1(login--password), where login is users.login exactly as it was
+        # stored. Accounts migrated from login2/settings.email share that hash, so an
+        # entered e-mail (or a lowercased login) is not the salt it was made with.
+        for my $salt ( $self->get_login, $login ) {
+            next unless defined $salt;
+            return 1 if sha1_hex( join '--', $salt, $plain ) eq $stored;
+        }
+        return 0;
     }
 }
 
