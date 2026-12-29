@@ -22,6 +22,7 @@ my $victim_user_id = 40092;
 # supports flat scalar payloads over HTTP, and settings is a nested object).
 SHM->new( user_id => 1 );
 my $tpl = get_service('template');
+my $templates_before = scalar( my @before = $tpl->_list );
 $tpl->add(
     id => $tpl_id,
     data => '{{ user.id }}',
@@ -41,6 +42,7 @@ is $attack{content}, '1', 'Anonymous ?user_id override on /public/* is ignored';
 isnt $attack{content}, "$victim_user_id", 'Victim client data is not leaked via /public/*';
 
 get_service('template')->_delete( id => $tpl_id );
+is scalar( my @after = get_service('template')->_list ), $templates_before, 'Only the test template is deleted';
 
 done_testing();
 

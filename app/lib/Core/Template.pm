@@ -797,7 +797,12 @@ sub _delete {
         @_,
     );
 
-    return $self->SUPER::_delete( @_ ) unless $self->{file_mode};
+    unless ( $self->{file_mode} ) {
+        # The same call works for both storages: _delete( id => ... )
+        my $id = delete $args{id};
+        $args{where} //= { id => $id } if defined $id;
+        return $self->SUPER::_delete( %args );
+    }
 
     my $template = sprintf("%s/%s.tpl", $dir, $args{id} );
     my $settings = sprintf("%s/%s.tpls", $dir, $args{id} );

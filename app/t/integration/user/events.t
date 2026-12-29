@@ -25,7 +25,7 @@ subtest 'Common payment' => sub {
     @list = $spool->list;
     is( scalar @list, 1 );
 
-    $spool->_delete;
+    $spool->_delete( all => 1 );
 };
 
 subtest 'Add payment event' => sub {

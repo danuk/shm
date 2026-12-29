@@ -237,8 +237,12 @@ sub list_for_api {
     );
 
     if ( $args{service_id} && !$args{admin} ) {
-        my $service = $self->id( $args{service_id } ) || return undef;
-        return undef unless $args{admin} || $service->price_list_check_allow_to_order;
+        my $service = $self->id( $args{service_id } );
+        unless ( $service && $service->price_list_check_allow_to_order ) {
+            # An empty list (not a list with undef) and its row count
+            $self->{_found_rows_cache} = 0;
+            return;
+        }
     }
 
     unless ( $args{filter} && $args{filter}->{deleted} ) {
@@ -258,6 +262,13 @@ sub list_for_api {
 
     my @arr = $self->SUPER::list_for_api( %args );
     return @arr;
+}
+
+sub found_rows {
+    my $self = shift;
+    return exists $self->{_found_rows_cache}
+        ? delete( $self->{_found_rows_cache} )
+        : $self->SUPER::found_rows();
 }
 
 sub price_list_items {

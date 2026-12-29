@@ -19,7 +19,7 @@ services:
     environment:
       DEV: 1
       DEBUG: DEBUG
-      TRUNCATE_DB_ON_START: 1
+      DEV_DB_CLEANUP: 1
       WORKERS_COUNT: 2
       LEGACY_PAYSYSTEMS_PATH: 0
       TZ: Europe/Moscow

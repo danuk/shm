@@ -6,6 +6,7 @@ use Time::HiRes ();
 use Core::System::ServiceManager qw( get_service unregister_all );
 use Try::Tiny;
 use Core::Const;
+use Core::Spool;
 use Core::Utils qw(
     encode_json_perl
 );
@@ -34,7 +35,9 @@ my $last_task_time = time();
 
 say "SHM spool started at: " . localtime;
 
-my $spool = get_service('spool');
+# Keep the queue row locked across commits performed by job code.
+my $spool_dbh = $user->dbh_new( AutoCommit => 0, RaiseError => 1, InactiveDestroy => 0 );
+my $spool = Core::Spool->new( worker_dbh => $spool_dbh );
 
 # Opt-in until the new dispatch and accounting paths are integration-tested.
 my $worker_v2 = ($ENV{SHM_SPOOL_V2} // '') eq '1';
@@ -47,6 +50,7 @@ if ($worker_v2) {
 for (;;) {
     my $task_exists = 0;
     do {
+        $task = undef;
         try {
             alarm($TASK_TIMEOUT);
             ( $task ) = $spool->process_one();
@@ -63,20 +67,22 @@ for (;;) {
             my $error = $_;
             warn $error;
 
-            if ( ref $task ) {
-                $task->retry_task(
-                    status   => TASK_FAIL,
+            if ( my $claimed = $spool->{claimed_task} ) {
+                $claimed->retry_task(
+                    status => TASK_FAIL,
                     response => { error => $error },
                 );
             }
         };
-        $user->commit;
+
         if ($worker_v2) {
             # Keep accounting failures outside the delivery retry path.
             my $flushed = eval { get_service('statistics')->shm_flush_outbox() };
             warn "SHM outbox: $@" if $@;
             $last_task_time = time() if $flushed;
         }
+
+        $spool_dbh->commit;
         unregister_all();
     } while defined $task;
 

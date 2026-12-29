@@ -8,9 +8,13 @@ use Core::Base;
 use Core::Utils qw(
     now
 );
-use Core::System::ServiceManager qw( logger );
+use Core::System::ServiceManager qw( get_service logger );
 
 sub table { return 'statistics' };
+
+# Счётчики дня — общие строки для всех клиентов. Внутри транзакции операции такая строка
+# занята до commit: параллельные оплаты и заказы ждут друг друга и попадают во взаимоблокировку.
+sub dbh { shift->dbh_auto_commit };
 
 sub structure {
     return {
@@ -55,6 +59,7 @@ our $WORKER_V2 = 0;
 sub add {
     my ($self, $kind, $field, $value) = @_;
     return unless defined $value;
+    return if get_service('config')->local('dry_run');
 
     if ($WORKER_V2) {
         return $self->do(q{

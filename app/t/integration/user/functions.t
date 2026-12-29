@@ -48,7 +48,7 @@ subtest 'Try payment' => sub {
           },
     }));
 
-    $spool->_delete();
+    $spool->_delete( all => 1 );
 };
 
 subtest 'Make payment with partner' => sub {

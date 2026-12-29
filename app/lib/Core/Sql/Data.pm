@@ -652,12 +652,17 @@ sub _set {
     return $self->do("UPDATE $table SET $data $where", @values, @bind );
 }
 
+# Deletes rows matching `where`. Clearing the whole table has to be asked for
+# explicitly with `all => 1`: a mistyped call such as `_delete( id => $id )`
+# used to run `DELETE FROM table` without any condition.
 sub _delete {
     my $self = shift;
     my %args = (
         check_args => 0,
+        all => 0,
         @_,
     );
+    my $all = delete $args{all};
 
     $args{table} ||= $self->table;
     my $table = delete $args{table};
@@ -667,6 +672,11 @@ sub _delete {
     my $sql = SQL::Abstract->new;
     quote_where_keys( $args{where} );
     my ( $where, @bind ) = $sql->where( $args{where} );
+
+    unless ( $all || $where =~ /\S/ ) {
+        logger->error("Refused to delete all rows from `$table`: `where` is empty");
+        return undef;
+    }
 
     return $self->do("DELETE FROM $table $where", @bind );
 

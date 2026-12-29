@@ -39,6 +39,7 @@ our @EXPORT_OK = qw(
     parse_headers
     get_cookies
     session_id_cookie
+    session_id_cookie_clear
     string_to_utime
     utime_to_string
     decode_json
@@ -725,18 +726,30 @@ sub get_cookies {
 # `Secure`).
 sub session_id_cookie {
     my $session_id = shift || return undef;
+    return _session_id_cookie( $session_id, '+3d' );
+}
+
+# Expired twin of session_id_cookie(): the same name, path and flags, so the
+# browser drops the HttpOnly cookie set by the OAuth2/Telegram callbacks.
+# Client JS cannot remove an HttpOnly cookie, so logout has to do it.
+sub session_id_cookie_clear {
+    return _session_id_cookie( '', '-1d' );
+}
+
+sub _session_id_cookie {
+    my ( $value, $expires ) = @_;
 
     my $is_https = ( $ENV{HTTP_X_FORWARDED_PROTO} || '' ) eq 'https'
         || ( $ENV{HTTPS} || '' ) =~ /^(1|on)$/i;
 
     return CGI::Cookie->new(
         -name     => 'session_id',
-        -value    => $session_id,
+        -value    => $value,
         -path     => '/',
         -httponly => 1,
         -secure   => $is_https ? 1 : 0,
         -samesite => $is_https ? 'None' : 'Lax',
-        -expires  => '+3d',
+        -expires  => $expires,
     );
 }
 

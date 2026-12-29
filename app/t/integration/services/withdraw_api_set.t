@@ -11,6 +11,7 @@ use SHM;
 use Core::System::ServiceManager qw( get_service );
 use Core::Const;
 use Core::Billing;
+use Core::Utils qw( string_to_utime utime_to_string );
 
 my $user = SHM->new( user_id => 40092 );
 
@@ -616,6 +617,47 @@ subtest 'api_set: user_service is touched after update' => sub {
 
     ok( ref $ret, 'api_set returns a reference after touch' );
     isnt( $wd->get_cost, $cost_before, 'Withdraw updated after api_set (touch was called)' );
+
+    # Cleanup
+    $us->delete_force();
+};
+
+# Test 17: days added to the service apart from the withdraw are kept
+subtest 'api_set: days added to expire are kept' => sub {
+    Test::MockTime::set_fixed_time('2024-01-01T00:00:00Z');
+    $user->set( balance => 5000, bonus => 1000 );
+    my $us = create_service(
+        service_id => $test_service_id,
+        cost => 1000,
+        months => 1,
+    );
+    my $wd = $us->withdraw;
+    is( $us->get_status, STATUS_ACTIVE, 'Service is active' );
+    is( $us->get_expire, $wd->get_end_date, 'expire is the end of the withdraw' );
+
+    my $week = 7 * 86400;
+    my $plus_week = sub { utime_to_string( string_to_utime( shift ) + $week ) };
+
+    my $end_date = $wd->get_end_date;
+    $us->set( expire => $plus_week->( $end_date ) );
+
+    $wd->api_set(
+        user_service_id => $us->id,
+        service_id => $test_service_id,
+        cost => 1200,
+        months => 1,
+    );
+    is( $wd->get_end_date, $end_date, 'end_date is the same after the cost is changed' );
+    is( $us->get_expire, $plus_week->( $end_date ), 'added week is kept after the cost is changed' );
+
+    $wd->api_set(
+        user_service_id => $us->id,
+        service_id => $test_service_id,
+        cost => 1200,
+        months => 2,
+    );
+    isnt( $wd->get_end_date, $end_date, 'end_date is moved after months are changed' );
+    is( $us->get_expire, $plus_week->( $wd->get_end_date ), 'expire is moved together with end_date' );
 
     # Cleanup
     $us->delete_force();
