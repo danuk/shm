@@ -7,7 +7,7 @@ use Core::System::ServiceManager qw( get_service unregister_all );
 use Try::Tiny;
 use Core::Const;
 use Core::Spool;
-use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema commit_worker_transactions );
+use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema commit_worker_transactions drain_v2_outbox );
 use Core::Utils qw(
     encode_json_perl
 );
@@ -48,6 +48,12 @@ if ($worker_v2) {
     get_service('statistics');
     $Core::Spool::WORKER_V2 = 1;
     $Core::Statistics::WORKER_V2 = 1;
+} else {
+    # All V2 workers must be stopped before switching to legacy.
+    my $flushed = drain_v2_outbox($user->dbh_auto_commit, sub {
+        get_service('statistics')->shm_flush_outbox();
+    });
+    say "SHM spool: drained $flushed V2 accounting events" if $flushed;
 }
 say 'SHM spool mode: ' . ($worker_v2 ? 'V2' : 'legacy');
 
