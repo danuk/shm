@@ -7,6 +7,7 @@ use Core::System::ServiceManager qw( get_service unregister_all );
 use Try::Tiny;
 use Core::Const;
 use Core::Spool;
+use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema );
 use Core::Utils qw(
     encode_json_perl
 );
@@ -39,13 +40,16 @@ say "SHM spool started at: " . localtime;
 my $spool_dbh = $user->dbh_new( AutoCommit => 0, RaiseError => 1, InactiveDestroy => 0 );
 my $spool = Core::Spool->new( worker_dbh => $spool_dbh );
 
-# Opt-in until the new dispatch and accounting paths are integration-tested.
-my $worker_v2 = ($ENV{SHM_SPOOL_V2} // '') eq '1';
+# Enabled by default; SHM_SPOOL_V2=0 provides an explicit opt-out.
+my $worker_v2 = worker_v2_enabled();
 if ($worker_v2) {
+    # Core may still be applying migrations when spool starts.
+    wait_for_v2_schema($user->dbh_auto_commit);
     get_service('statistics');
     $Core::Spool::WORKER_V2 = 1;
     $Core::Statistics::WORKER_V2 = 1;
 }
+say 'SHM spool mode: ' . ($worker_v2 ? 'V2' : 'legacy');
 
 for (;;) {
     my $task_exists = 0;
@@ -75,6 +79,7 @@ for (;;) {
             }
         };
 
+        $spool_dbh->commit;
         if ($worker_v2) {
             # Keep accounting failures outside the delivery retry path.
             my $flushed = eval { get_service('statistics')->shm_flush_outbox() };
@@ -82,7 +87,6 @@ for (;;) {
             $last_task_time = time() if $flushed;
         }
 
-        $spool_dbh->commit;
         unregister_all();
     } while defined $task;
 
