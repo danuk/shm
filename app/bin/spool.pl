@@ -7,7 +7,7 @@ use Core::System::ServiceManager qw( get_service unregister_all );
 use Try::Tiny;
 use Core::Const;
 use Core::Spool;
-use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema );
+use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema commit_worker_transactions );
 use Core::Utils qw(
     encode_json_perl
 );
@@ -79,7 +79,7 @@ for (;;) {
             }
         };
 
-        $spool_dbh->commit;
+        commit_worker_transactions($user, $spool_dbh);
         if ($worker_v2) {
             # Keep accounting failures outside the delivery retry path.
             my $flushed = eval { get_service('statistics')->shm_flush_outbox() };

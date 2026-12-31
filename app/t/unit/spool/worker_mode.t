@@ -1,6 +1,6 @@
 use v5.14;
 use Test::More;
-use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema );
+use Core::Spool::WorkerMode qw( worker_v2_enabled wait_for_v2_schema commit_worker_transactions );
 
 {
     local $ENV{SHM_SPOOL_V2};
@@ -49,6 +49,33 @@ subtest 'missing or incorrect index fails with clear error' => sub {
     eval { wait_for_v2_schema($db, attempts => 2, delay => sub { ++$waits }) };
     like($@, qr/database schema is not ready/, 'does not silently use legacy mode');
     is($waits, 1, 'bounded retry');
+};
+
+{
+    package Test::CommitConnection;
+    sub commit {
+        my $self = shift;
+        push @{ $self->{calls} }, $self->{name};
+        die "commit failed\n" if $self->{fail};
+        return 1;
+    }
+}
+
+subtest 'commit job transaction before releasing task lock' => sub {
+    my @calls;
+    my $user = bless { name => 'job', calls => \@calls }, 'Test::CommitConnection';
+    my $worker = bless { name => 'worker', calls => \@calls }, 'Test::CommitConnection';
+    commit_worker_transactions($user, $worker);
+    is_deeply(\@calls, ['job', 'worker']);
+};
+
+subtest 'failed job commit does not acknowledge the task' => sub {
+    my @calls;
+    my $user = bless { name => 'job', calls => \@calls, fail => 1 }, 'Test::CommitConnection';
+    my $worker = bless { name => 'worker', calls => \@calls }, 'Test::CommitConnection';
+    eval { commit_worker_transactions($user, $worker) };
+    like($@, qr/commit failed/);
+    is_deeply(\@calls, ['job']);
 };
 
 done_testing();

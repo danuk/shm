@@ -3,7 +3,7 @@ package Core::Spool::WorkerMode;
 use v5.14;
 use Exporter 'import';
 
-our @EXPORT_OK = qw( worker_v2_enabled wait_for_v2_schema );
+our @EXPORT_OK = qw( worker_v2_enabled wait_for_v2_schema commit_worker_transactions );
 
 sub worker_v2_enabled {
     return ($ENV{SHM_SPOOL_V2} // '1') eq '1';
@@ -43,6 +43,13 @@ sub wait_for_v2_schema {
     }
 
     die "SHM spool V2: database schema is not ready; check core migration logs\n";
+}
+
+sub commit_worker_transactions {
+    my ($user, $spool_dbh) = @_;
+    # Commit job writes and callbacks before releasing the task lock.
+    $user->commit;
+    $spool_dbh->commit;
 }
 
 1;
