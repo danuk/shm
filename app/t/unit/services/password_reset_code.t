@@ -198,6 +198,18 @@ subtest 'rate limits, busy accounts and persistence failures are explicit' => su
     }
 };
 
+subtest 'reset code accepts passwords of 6 to 128 characters' => sub {
+    for my $length (6, 7, 128) {
+        setup();
+        $service->passwd_reset_code_request( email => 'person@example.com' );
+        my $password = 'a' x $length;
+        $service->passwd_reset_code_verify(
+            email => 'person@example.com', code => $code, password => $password,
+        );
+        is( $user->{password_args}{password}, $password, "passes $length characters unchanged" );
+    }
+};
+
 subtest 'invalid inputs cannot change password or send mail' => sub {
     setup();
     ok( !defined $service->passwd_reset_code_request( email => 'invalid' ), 'rejects invalid email' );

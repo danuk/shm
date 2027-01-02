@@ -384,9 +384,9 @@ sub passwd_reset_code_verify {
     my $email = lc( $args{email} // '' );
 
     unless ( is_email($email) && defined $args{code} && $args{code} =~ /\A[0-9]{6}\z/
-        && defined $args{password} && length($args{password}) >= 8 && length($args{password}) <= 128 ) {
+        && defined $args{password} && length($args{password}) >= 6 && length($args{password}) <= 128 ) {
         report->status( 400 );
-        report->add_error('Email, six-digit code and a password of 8 to 128 characters are required');
+        report->add_error('Email, six-digit code and a password of 6 to 128 characters are required');
         return undef;
     }
     return undef unless $self->_passwd_reset_code_rate_limit('passwd_reset_code_verify', 180);
