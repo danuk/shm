@@ -396,7 +396,7 @@ state $routes //= {
         params => {
             email => { type => 'email', required => 1, max_length => 254 },
             code => { type => 'string', required => 1, min_length => 6, max_length => 6 },
-            password => { type => 'string', required => 1, min_length => 8, max_length => 128 },
+            password => { type => 'string', required => 1, min_length => 6, max_length => 128 },
         },
         swagger => { summary => 'Установка нового пароля по одноразовому коду' },
     },
@@ -2646,7 +2646,7 @@ state $routes //= {
         params => {
             email => { type => 'email', required => 1, max_length => 254 },
             code => { type => 'string', required => 1, min_length => 6, max_length => 6 },
-            password => { type => 'string', required => 1, min_length => 8, max_length => 128 },
+            password => { type => 'string', required => 1, min_length => 6, max_length => 128 },
         },
         args => { format => 'json' },
     },
