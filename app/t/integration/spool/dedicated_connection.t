@@ -16,6 +16,7 @@ plan skip_all => 'Set SHM_SPOOL_TEST_HOST to an isolated MySQL test database'
     sub table { return $table }
     sub reset_cache {}
     sub write_history {}
+    sub stats {}
 }
 
 get_service('logger');
@@ -25,14 +26,31 @@ my $setup = DBI->connect( $dsn, @credentials, { RaiseError => 1, PrintError => 0
 my @connections = map {
     my $dbh = DBI->connect( $dsn, @credentials, { RaiseError => 1, PrintError => 0, AutoCommit => 0 } );
     $dbh->do("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    $dbh->do("SET SESSION innodb_lock_wait_timeout = 2");
     $dbh;
-} 1 .. 3;
-my ($job_dbh, $worker_dbh, $other_dbh) = @connections;
+} 1 .. 4;
+my ($job_dbh, $worker_dbh, $other_dbh, $admin_dbh) = @connections;
 my $table = $Test::DedicatedSpool::table;
 my $table_created;
+my $queues_created;
 
 END {
     $setup->do("DROP TABLE `$table`") if $setup && $table_created;
+    $setup->do("DROP TABLE spool_queues") if $setup && $queues_created;
+}
+
+my ($has_queues) = $setup->selectrow_array("SHOW TABLES LIKE 'spool_queues'");
+unless ( $has_queues ) {
+    $setup->do(qq{
+        CREATE TABLE spool_queues (
+            id INT PRIMARY KEY AUTO_INCREMENT,
+            name VARCHAR(255) NOT NULL,
+            rate_limit FLOAT DEFAULT NULL,
+            status ENUM('active','paused') NOT NULL DEFAULT 'active',
+            last_executed_at DATETIME DEFAULT NULL
+        ) ENGINE=InnoDB
+    });
+    $queues_created = 1;
 }
 
 $setup->do(qq{
@@ -47,13 +65,14 @@ $setup->do(qq{
         executed DATETIME,
         `delayed` INT NOT NULL,
         prio INT NOT NULL,
-        KEY idx_spool_select (prio, id, status, `delayed`, executed)
+        queue_id INT DEFAULT NULL,
+        KEY idx_spool_select (prio, status, `delayed`, executed, queue_id)
     ) ENGINE=InnoDB
 });
 $table_created = 1;
 $setup->do(qq{
-    INSERT INTO `$table` (id, user_id, event, settings, status, `delayed`, prio)
-    VALUES (1, 1, '{"period":600}', '{}', 'NEW', 0, 0), (2, 1, '{}', '{}', 'NEW', 0, 0)
+    INSERT INTO `$table` (id, user_id, event, settings, status, `delayed`, prio, queue_id)
+    VALUES (1, 1, '{"period":600}', '{}', 'NEW', 0, 0, NULL), (2, 1, '{}', '{}', 'NEW', 0, 0, NULL)
 });
 
 my $worker = Test::DedicatedSpool->new( worker_dbh => $worker_dbh );
@@ -69,6 +88,13 @@ $job_dbh->commit;
 my ($next) = $other->list_for_all_users( limit => 1 );
 is( $next->{id}, 2, 'another worker skips the item after the job connection commits' );
 $other_dbh->commit;
+
+my $update_ok = eval {
+    $admin_dbh->do(qq{UPDATE `$table` SET prio = prio WHERE id = 2});
+    $admin_dbh->rollback;
+    1;
+};
+ok( $update_ok, 'unclaimed task row is not locked while another task is active' ) or diag( $@ );
 
 $worker->{claimed_task}->retry_task( status => TASK_FAIL, response => { error => 'job failed' } );
 $worker_dbh->commit;

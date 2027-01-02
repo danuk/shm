@@ -142,6 +142,26 @@ sub wake_workers {
     $self->dbh->do("KILL QUERY $proc->{Id}") if $proc;
 }
 
+sub _ready_where {
+    return {
+        status => { -not_in => [ TASK_STUCK, TASK_PAUSED ] },
+        executed => [
+            undef,
+            { '<', \[ '? - INTERVAL `delayed` SECOND', now ] },
+        ],
+        -or => [
+            queue_id => undef,
+            queue_id => { -in => \[
+                "SELECT id FROM spool_queues"
+                . " WHERE status = 'active'"
+                . " AND (rate_limit IS NULL"
+                . " OR last_executed_at IS NULL"
+                . " OR TIMESTAMPADD(SECOND, 1.0/rate_limit, last_executed_at) <= NOW())"
+            ]},
+        ],
+    };
+}
+
 # формирует и выдает список задач для исполнения
 # список формируется именно в том порядке, в котором должен выполнятся
 sub list_for_all_users {
@@ -151,31 +171,52 @@ sub list_for_all_users {
         @_,
     );
 
-    return $self->_list(
-        where => {
-            status => { -not_in => [ TASK_STUCK, TASK_PAUSED ] },
-            executed => [
-                undef,
-                { '<', \[ '? - INTERVAL `delayed` SECOND', now ] },
+    my $limit = int( $args{limit} || 10 );
+    return () if $limit <= 0;
+
+    my $batch = $limit < 10 ? 10 : $limit;
+    my @claimed;
+    my @seen;
+
+    # Two-step claim: pick candidate IDs without locking so MySQL filesort
+    # cannot lock the whole ready slice, then lock each row by PRIMARY KEY.
+    for ( 1 .. 20 ) {
+        my $where = _ready_where();
+        $where->{id} = { -not_in => [ @seen ] } if @seen;
+
+        my @candidates = $self->_list(
+            fields => '`id`',
+            where => $where,
+            order => [
+                prio => 'asc',
+                id => 'asc',
             ],
-            -or => [
-                queue_id => undef,
-                queue_id => { -in => \[
-                    "SELECT id FROM spool_queues"
-                    . " WHERE status = 'active'"
-                    . " AND (rate_limit IS NULL"
-                    . " OR last_executed_at IS NULL"
-                    . " OR TIMESTAMPADD(SECOND, 1.0/rate_limit, last_executed_at) <= NOW())"
-                ]},
-            ],
-        },
-        order => [
-            prio => 'asc',
-            id => 'asc',
-        ],
-        limit => $args{limit},
-        extra => 'FOR UPDATE SKIP LOCKED',
-    );
+            limit => $batch,
+        );
+        last unless @candidates;
+
+        for my $cand ( @candidates ) {
+            my $id = $cand->{id};
+            push @seen, $id;
+
+            my ( $locked ) = $self->_list(
+                where => {
+                    %{ _ready_where() },
+                    id => $id,
+                },
+                limit => 1,
+                extra => 'FOR UPDATE SKIP LOCKED',
+            );
+            next unless $locked;
+
+            push @claimed, $locked;
+            last if @claimed >= $limit;
+        }
+
+        last if @claimed >= $limit || scalar( @candidates ) < $batch;
+    }
+
+    return @claimed;
 }
 
 sub process_all { # for unit tests
