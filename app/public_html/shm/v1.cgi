@@ -1570,7 +1570,7 @@ state $routes //= {
 '/admin/template-execute' => {
     POST => {
         controller => 'Template',
-        method => 'parse_for_api',
+        method => 'execute_form_for_api',
         params => {
             id => { type => 'string', required => 1, min_length => 1 },
             vars => { type => 'object', required => 1 },
@@ -1667,6 +1667,85 @@ state $routes //= {
         },
         controller => 'Storage',
         method => 'delete',
+    },
+},
+'/integration/config/*' => {
+    splat_to => 'name',
+    GET => {
+        controller => 'Integrations',
+        method => 'config',
+        skip_check_auth => 1,
+        no_store => 1,
+        params => { name => { type => 'string', required => 1, max_length => 3060 } },
+        args => { format => 'json' },
+        swagger => { tags => 'Интеграции', summary => 'Конфигурация интеграции по ключу Bearer' },
+    },
+},
+'/admin/integrations/config' => {
+    swagger => { tags => 'Интеграции' },
+    GET => {
+        controller => 'Integrations',
+        method => 'list',
+        no_store => 1,
+        params => {},
+    },
+    PUT => {
+        controller => 'Integrations',
+        method => 'create',
+        no_store => 1,
+        params => { name => { type => 'string', max_length => 255 } },
+    },
+    POST => {
+        controller => 'Integrations',
+        method => 'update',
+        sensitive_input => 1,
+        no_store => 1,
+        params => {
+            name => { type => 'string', required => 1, max_length => 255 },
+            new_name => { type => 'string', max_length => 255 },
+            form => { type => 'object', required => 1 },
+            data => { type => 'object', required => 1 },
+            source_url => { type => 'string', max_length => 2048 },
+            access_key => { type => 'string', min_length => 43, max_length => 128 },
+        },
+    },
+    DELETE => {
+        controller => 'Integrations',
+        method => 'remove',
+        params => { name => { type => 'string', required => 1, max_length => 255 } },
+    },
+},
+'/admin/integrations/config/item' => {
+    GET => {
+        controller => 'Integrations',
+        method => 'get_item',
+        no_store => 1,
+        params => { name => { type => 'string', required => 1, max_length => 255 } },
+    },
+},
+'/admin/integrations/config/check-update' => {
+    GET => {
+        controller => 'Integrations',
+        method => 'check_update',
+        no_store => 1,
+        params => { name => { type => 'string', required => 1, max_length => 255 } },
+    },
+},
+'/admin/integrations/config/download' => {
+    POST => {
+        controller => 'Integrations',
+        method => 'download',
+        no_store => 1,
+        params => { name => { type => 'string', required => 1, max_length => 255 } },
+    },
+},
+'/admin/integrations/config/import' => {
+    POST => {
+        controller => 'Integrations',
+        method => 'import_form',
+        sensitive_input => 1,
+        no_store => 1,
+        params => { source_url => { type => 'string', required => 1, max_length => 2048 } },
     },
 },
 '/admin/config' => {
@@ -2971,7 +3050,7 @@ if ( my $p = $router->match( sprintf("%s:%s", $ENV{REQUEST_METHOD}, $uri )) ) {
     for my $field ( keys %in ) {
         if ( $allowed_input_fields{$field} ) {
             $safe_args{$field}  = $args{$field};
-            $input_args{$field} = $args{$field};
+            $input_args{$field} = $args{$field} unless $p->{sensitive_input};
         }
     }
     # Preserve user_id context if admin switched user (already processed above)
@@ -3021,7 +3100,7 @@ if ( my $p = $router->match( sprintf("%s:%s", $ENV{REQUEST_METHOD}, $uri )) ) {
     }
 
     my @data;
-    my %headers;
+    my %headers = $p->{no_store} ? ('Cache-Control' => 'no-store') : ();
     my %info;
 
     # Temporary direct disallow `fields`

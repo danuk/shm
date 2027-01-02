@@ -528,6 +528,33 @@ sub parse_for_api {
     }
 }
 
+sub execute_form_for_api {
+    my ( $self, %args ) = @_;
+    my $template = $self->id( $args{id} );
+    unless ( $template ) {
+        report->status( 404 );
+        report->add_error('Template not found');
+        return undef;
+    }
+
+    my $meta = $template->get->{meta};
+    my $fields = ref $meta eq 'HASH' && ref $meta->{form} eq 'HASH'
+        ? $meta->{form}->{fields} : undef;
+    my %vars = %{ $args{vars} };
+    if ( ref $fields eq 'ARRAY' ) {
+        for my $field ( @$fields ) {
+            next unless ref $field eq 'HASH' && $field->{template};
+            my $name = $field->{name};
+            next unless defined $name && !ref $name && exists $vars{$name};
+            next if !defined $vars{$name} || ref $vars{$name} || $vars{$name} !~ /\{\{/;
+            $vars{$name} = $template->parse( data => $vars{$name}, vars => $args{vars} );
+            return undef unless report->is_success;
+        }
+    }
+    $args{vars} = \%vars;
+    return $self->parse_for_api( %args );
+}
+
 sub parse_for_public {
     my $self = shift;
     my %args = (
