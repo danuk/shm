@@ -37,6 +37,14 @@ sub response {
     return bless { code => $_[0], body => $_[1] }, 'Test::CloudTemplateResponse';
 }
 
+{
+    local *Core::Cloud::get_auth_header = sub { undef };
+    ok( !defined $cloud->get_user, 'no Cloud account when credentials are not configured' );
+    is( $report->{status}, 400, 'missing Cloud credentials do not invalidate the admin session' );
+    is( $report->{error}, 'Cloud authentication required', 'reports the missing connection explicitly' );
+    is( scalar @requests, 0, 'does not send an unauthenticated Cloud request' );
+}
+
 @responses = (response(200, { ok => 1 }));
 is_deeply(
     $cloud->template_save(

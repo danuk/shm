@@ -551,7 +551,11 @@ sub get_user {
     my $response = $self->cloud_request(
         url => '/cloud/info',
         method => 'get',
-    ) || return undef;
+    );
+    unless ( $response ) {
+        report->add_error('Cloud authentication required');
+        return undef;
+    }
 
     unless ( $response->is_success ) {
         report->status( 400 );
