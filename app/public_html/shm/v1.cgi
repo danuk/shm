@@ -5,6 +5,7 @@ use utf8;
 use SHM qw(:all);
 
 use Router::Simple;
+use Scalar::Util qw(weaken);
 use Core::System::ServiceManager qw( get_service );
 use Core::Utils qw(
     parse_args
@@ -2894,6 +2895,10 @@ for my $uri ( keys %{ $routes } ) {
     for my $method ( 'GET','POST','PUT','DELETE' ) {
         next unless $routes->{$uri}->{$method};
         $routes->{$uri}->{$method}->{splat_to} = $routes->{$uri}->{splat_to} if $routes->{$uri}->{splat_to};
+        # Иначе таблица маршрутов ссылается сама на себя и остаётся в памяти воркера.
+        my $args = $routes->{$uri}->{$method}->{args};
+        weaken($args->{routes}) if $args && $args->{routes} && $args->{routes} == $routes;
+
         $router->connect( sprintf("%s:%s", $method, $uri), $routes->{$uri}->{$method} );
     }
 }
